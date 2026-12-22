@@ -1,0 +1,19 @@
+[package]
+name = "inkora_core"
+version = "0.1.0"
+edition = "2021"
+description = "Core pixel, bubble detection, warp, and repair engine for Inkora Mobile"
+publish = false
+
+[lib]
+name = "inkora_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

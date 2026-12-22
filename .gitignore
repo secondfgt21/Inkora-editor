@@ -1,0 +1,28 @@
+# Gradle, Kotlin & Android
+.gradle/
+.kotlin/
+build/
+app/build/
+dist/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Keystores (jangan pernah commit file keystore ke git)
+*.jks
+*.keystore
+
+# Output kompilasi cargo-ndk (dibangun otomatis di CI)
+app/src/main/jniLibs/*
+!app/src/main/jniLibs/.gitkeep
+
+# Rust build artifacts
+rust_core/target/
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
