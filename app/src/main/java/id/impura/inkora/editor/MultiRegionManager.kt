@@ -113,7 +113,8 @@ sealed interface BatchProcessOutcome {
         val nextSelectedId: String?,
         val consumedScriptLines: Int,
         val cleanedCount: Int,
-        val dirtyRoi: RoiRectDto?
+        val dirtyRoi: RoiRectDto?,
+        val manualPending: List<ManualPendingScript> = emptyList()
     ) : BatchProcessOutcome
 
     data class Failure(
@@ -122,13 +123,7 @@ sealed interface BatchProcessOutcome {
     ) : BatchProcessOutcome
 }
 
-/** Cakupan pembersihan satu ketuk untuk fitur **Auto Bersihkan**. */
-enum class AutoCleanScope(val labelId: String) {
-    BALLOONS_ONLY("Hanya Balon"),
-    ALL("Semua")
-}
-
-/** Pasangan satu entri naskah bersih ke satu region hasil deteksi pada **Auto Isi**. */
+/** Pasangan satu entri naskah bersih ke satu region hasil deteksi pada **Auto Isi** / **Isi Naskah**. */
 data class AutoFillAssignment(
     val entryIndex: Int,
     val entry: ScriptEntry,
@@ -142,7 +137,7 @@ data class ManualPendingScript(
     val entry: ScriptEntry
 )
 
-/** Rencana pencocokan deterministik **Auto Isi** antara region halaman dan antrean naskah. */
+/** Rencana pencocokan deterministik **Auto Isi** / **Isi Naskah** antara region halaman dan antrean naskah. */
 data class AutoFillPlan(
     val assignments: List<AutoFillAssignment>,
     val manualPending: List<ManualPendingScript>,
@@ -152,8 +147,7 @@ data class AutoFillPlan(
 /**
  * Pengelola antrean Multi-balon (`multi.js` & `editor.js` `processMulti()`):
  * - Pengurutan arah baca `ltr` / `rtl` (`0.42 * min(h)` per baris)
- * - Filter cakupan **Auto Bersihkan** (`Hanya Balon` vs `Semua`)
- * - Pencocokan deterministik **Auto Isi** berbasis penandaan naskah (`-`, `[`, `<`, `**`, `//`)
+ * - Pencocokan deterministik **Auto Isi** / **Isi Naskah** berbasis penandaan naskah (`-`, `[`, `<`, `**`, `//`)
  * - Validasi & *rollback* atomis saat batch dibatalkan/gagal
  * - Pembangunan layer teks dengan **Gaya Utama** per jenis balon (`BubbleStyleStore`)
  * - *Rapikan balon satu halaman* (`arrangePage` di `typeset.js`).
@@ -162,15 +156,6 @@ object MultiRegionManager {
 
     const val MAX_MANUAL_AREA_PIXELS: Double = 1_800_000.0
     const val SMALL_TEXT_SCALE: Double = 0.78
-
-    /** Filter region sesuai cakupan **Auto Bersihkan** (`Hanya Balon` vs `Semua`). */
-    fun filterAutoCleanScope(regions: List<QueuedRegion>, scope: AutoCleanScope): List<QueuedRegion> =
-        when (scope) {
-            AutoCleanScope.BALLOONS_ONLY -> regions.filter {
-                it.kind == BubbleKind.DIALOG || it.kind == BubbleKind.JOINED || it.kind == BubbleKind.THOUGHT
-            }
-            AutoCleanScope.ALL -> regions
-        }
 
     /**
      * Pencocokan deterministik antara region halaman dan entri naskah bertanda:
@@ -183,10 +168,11 @@ object MultiRegionManager {
         regions: List<QueuedRegion>,
         entries: List<ScriptEntry>,
         rtl: Boolean,
-        matchSmallToRemainingBalloons: Boolean = false
+        matchSmallToRemainingBalloons: Boolean = false,
+        preserveRegionOrder: Boolean = false
     ): AutoFillPlan {
         if (entries.isEmpty()) return AutoFillPlan(emptyList(), emptyList(), 0)
-        val ordered = sortReadingOrder(regions, rtl)
+        val ordered = if (preserveRegionOrder) regions else sortReadingOrder(regions, rtl)
         val used = BooleanArray(ordered.size)
         val assignments = ArrayList<AutoFillAssignment>()
         val manualPending = ArrayList<ManualPendingScript>()
@@ -366,16 +352,16 @@ object MultiRegionManager {
                 return "Kotak manual terlalu besar (> 1,8 MP). Perkecil kotak di sekitar tulisan."
             }
         }
-        if (withText && remainingScriptLines < regions.size) {
-            return "Jumlah baris naskah tersisa ($remainingScriptLines) kurang dari jumlah balon (${regions.size})."
+        if (withText && remainingScriptLines <= 0) {
+            return "Belum ada baris naskah tersisa untuk diisi."
         }
         return null
     }
 
     /**
      * Membangun [TextLayer] baru untuk satu region (dipakai oleh `Multi` & `Auto Isi`).
-     * Menerapkan **Gaya Utama** dari [styleStore] bila `autoStyles` aktif; jika belum ada gaya
-     * tersimpan, menghormati warna kontras panel `system` (`#FFFFFF` + stroke `#121429`) dan latar gelap.
+     * Menerapkan pengaman penghapus simbol penanda (`-`, `[`, `<`, `**`, `//`),
+     * **Gaya Utama** dari [styleStore] bila `autoStyles` aktif, serta aturan kontras panel `system`/gelap.
      */
     fun buildLayerForRegion(
         region: QueuedRegion,
@@ -386,12 +372,13 @@ object MultiRegionManager {
         measurer: TextMeasurer,
         sizeScale: Double = 1.0
     ): TextLayer {
+        val cleanText = ScriptParser.stripSingleLineMarkers(text)
         val area = region.toBubbleArea()
         val primaryStyle = if (autoStyles) styleStore?.primaryStyleFor(region.kind)?.style else null
         val isSystem = region.kind == BubbleKind.SYSTEM
 
         var layer = TextLayer(
-            text = text,
+            text = cleanText,
             x = region.x,
             y = region.y,
             w = region.w * 0.76,
@@ -439,8 +426,8 @@ object MultiRegionManager {
     /**
      * Eksekusi batch Multi-balon yang atomis & mendukung *rollback* bersih saat gagal/dibatalkan.
      *
-     * Hanya menghapus layer lama dari [beforeLayers] yang pusatnya di dalam balon bila [shouldClean]
-     * aktif — tidak pernah menghapus layer baru yang disisipkan pada batch yang sama.
+     * Memakai satu sumber kebenaran [ScriptParser.parseLineEntries] + [planAutoFill] agar
+     * simbol penanda (`-`, `[`, `<`, `**`, `//`) selalu terhapus dan `<`/`**` tidak menggeser urutan dialog.
      */
     suspend fun executeBatchWithRollback(
         regions: List<QueuedRegion>,
@@ -453,26 +440,44 @@ object MultiRegionManager {
         styleStore: BubbleStyleStore?,
         measurer: TextMeasurer,
         runNativeBatchClean: suspend (List<BatchCleanJob>) -> EngineResult<BatchCleanResult>,
-        onRollback: () -> Unit = {}
+        onRollback: () -> Unit = {},
+        matchSmallToRemainingBalloons: Boolean = false
     ): BatchProcessOutcome {
+        val parsedEntries = if (withText) ScriptParser.parseLineEntries(scriptRemaining) else emptyList()
         val validationErr = validateBatch(
             regions = regions,
             pageW = pageW,
             pageH = pageH,
             withText = withText,
-            remainingScriptLines = scriptRemaining.size,
+            remainingScriptLines = parsedEntries.size,
             autoClean = settings.autoClean
         )
         if (validationErr != null) {
             return BatchProcessOutcome.Failure(validationErr, rolledBack = false)
         }
 
-        val shouldClean = !withText || settings.autoClean
-        var dirtyRoi: RoiRectDto? = null
-        var cleanedCount = regions.size
+        val plan = if (withText) {
+            planAutoFill(
+                regions = regions,
+                entries = parsedEntries,
+                rtl = settings.rtl,
+                matchSmallToRemainingBalloons = matchSmallToRemainingBalloons,
+                preserveRegionOrder = true
+            )
+        } else {
+            null
+        }
+        if (withText && plan != null && plan.assignments.isEmpty() && plan.manualPending.isEmpty()) {
+            return BatchProcessOutcome.Failure("Tidak ada region yang cocok untuk baris naskah tersisa.", rolledBack = false)
+        }
 
-        if (shouldClean) {
-            val jobs = regions.map { it.toBatchJob(settings.tolerance) }
+        val shouldClean = !withText || settings.autoClean
+        val regionsToClean = if (withText && plan != null) plan.assignments.map { it.region } else regions
+        var dirtyRoi: RoiRectDto? = null
+        var cleanedCount = regionsToClean.size
+
+        if (shouldClean && regionsToClean.isNotEmpty()) {
+            val jobs = regionsToClean.map { it.toBatchJob(settings.tolerance) }
             when (val res = runNativeBatchClean(jobs)) {
                 is EngineResult.Failure -> {
                     onRollback()
@@ -485,14 +490,14 @@ object MultiRegionManager {
             }
         }
 
-        val areas = regions.map { it.toBubbleArea() }
+        val areas = regionsToClean.map { it.toBubbleArea() }
         val keptOld = if (shouldClean) {
             beforeLayers.filterNot { layer -> areas.any { area -> area.containsApprox(layer.x, layer.y) } }
         } else {
             beforeLayers
         }
 
-        if (!withText) {
+        if (!withText || plan == null) {
             return BatchProcessOutcome.Success(
                 nextLayers = keptOld,
                 nextSelectedId = null,
@@ -502,27 +507,25 @@ object MultiRegionManager {
             )
         }
 
-        val inserted = ArrayList<TextLayer>(regions.size)
-        regions.forEachIndexed { idx, reg ->
-            val line = scriptRemaining[idx]
-            inserted.add(
-                buildLayerForRegion(
-                    region = reg,
-                    text = line,
-                    styleStore = styleStore,
-                    autoStyles = settings.autoStyles,
-                    autoFit = settings.autoFit,
-                    measurer = measurer
-                )
+        val inserted = plan.assignments.map { assign ->
+            buildLayerForRegion(
+                region = assign.region,
+                text = assign.entry.text,
+                styleStore = styleStore,
+                autoStyles = settings.autoStyles,
+                autoFit = settings.autoFit,
+                measurer = measurer,
+                sizeScale = assign.sizeScale
             )
         }
         val nextLayers = keptOld + inserted
         return BatchProcessOutcome.Success(
             nextLayers = nextLayers,
             nextSelectedId = inserted.lastOrNull()?.id,
-            consumedScriptLines = inserted.size,
+            consumedScriptLines = plan.consumedEntryCount,
             cleanedCount = cleanedCount,
-            dirtyRoi = dirtyRoi
+            dirtyRoi = dirtyRoi,
+            manualPending = plan.manualPending
         )
     }
 

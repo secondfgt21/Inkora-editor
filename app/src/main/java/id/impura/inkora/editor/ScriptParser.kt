@@ -137,6 +137,15 @@ object ScriptParser {
     fun parseToCanonicalLines(content: String, format: ScriptFormat): List<String> =
         parseEntries(content, format).map { it.toCanonicalMarkedLine() }
 
+    /**
+     * Pengaman defensif untuk menghapus simbol penanda (`-`, `[`+`]`, `<`+`>`, `**`+`**`, `//`)
+     * bila sebuah string mentah langsung dikirim ke layer teks.
+     */
+    fun stripSingleLineMarkers(raw: String): String {
+        val entries = parseLineEntries(listOf(raw))
+        return if (entries.isEmpty()) raw.trim() else entries.joinToString(" ") { it.text }
+    }
+
     private fun parseLeadingMarker(raw: String): Pair<ScriptEntryKind, String> {
         return when {
             raw.startsWith("**") -> {

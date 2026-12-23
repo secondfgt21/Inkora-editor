@@ -1,15 +1,32 @@
 package id.impura.inkora.ui.editor
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,7 +36,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -34,9 +53,12 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import id.impura.inkora.editor.BrushMode
 import id.impura.inkora.editor.BrushSettings
 import id.impura.inkora.editor.CloneStampMath
@@ -66,6 +88,62 @@ import kotlin.math.sin
 
 private const val SAFE_GPU_TILE_SIZE = 2048
 private const val HANDLE_HIT_RADIUS_PX = 44f
+
+/**
+ * Helper matematika murni untuk clamp pan kanvas dan konversi posisi thumb scrollbar vertikal ↔ `panY`.
+ */
+object CanvasViewportMath {
+    const val EDGE_MARGIN_PX: Float = 32f
+
+    fun clampPan(
+        panX: Float,
+        panY: Float,
+        viewportW: Float,
+        viewportH: Float,
+        imgW: Int,
+        imgH: Int,
+        zoom: Float
+    ): Pair<Float, Float> {
+        if (viewportW <= 0f || viewportH <= 0f || imgW <= 0 || imgH <= 0 || zoom <= 0f) {
+            return panX to panY
+        }
+        val scaledW = imgW * zoom
+        val scaledH = imgH * zoom
+        val clampedX = if (scaledW <= viewportW) {
+            panX.coerceIn(0f, (viewportW - scaledW).coerceAtLeast(0f))
+        } else {
+            panX.coerceIn(viewportW - scaledW - EDGE_MARGIN_PX, EDGE_MARGIN_PX)
+        }
+        val clampedY = if (scaledH <= viewportH) {
+            panY.coerceIn(0f, (viewportH - scaledH).coerceAtLeast(0f))
+        } else {
+            panY.coerceIn(viewportH - scaledH - EDGE_MARGIN_PX, EDGE_MARGIN_PX)
+        }
+        return clampedX to clampedY
+    }
+
+    fun verticalScrollFraction(panY: Float, viewportH: Float, scaledH: Float): Float {
+        if (scaledH <= viewportH || viewportH <= 0f) return 0f
+        val minPanY = viewportH - scaledH - EDGE_MARGIN_PX
+        val maxPanY = EDGE_MARGIN_PX
+        val range = (maxPanY - minPanY).coerceAtLeast(1f)
+        return ((maxPanY - panY) / range).coerceIn(0f, 1f)
+    }
+
+    fun panYFromScrollFraction(fraction: Float, viewportH: Float, scaledH: Float): Float {
+        if (scaledH <= viewportH || viewportH <= 0f) {
+            return ((viewportH - scaledH) / 2f).coerceAtLeast(0f)
+        }
+        val minPanY = viewportH - scaledH - EDGE_MARGIN_PX
+        val maxPanY = EDGE_MARGIN_PX
+        return maxPanY - fraction.coerceIn(0f, 1f) * (maxPanY - minPanY)
+    }
+
+    fun thumbFraction(viewportH: Float, scaledH: Float): Float {
+        if (scaledH <= 0f || viewportH <= 0f) return 1f
+        return (viewportH / scaledH).coerceIn(0.08f, 1f)
+    }
+}
 
 private data class DisplayTile(
     val x: Int,
@@ -150,6 +228,8 @@ fun EditorCanvas(
     multiRegions: List<QueuedRegion> = emptyList(),
     multiSettings: MultiSettings = MultiSettings(),
     previewMode: Boolean = false,
+    panOverrideMode: Boolean = false,
+    onTogglePanOverride: () -> Unit = {},
     resetZoomSignal: Int = 0,
     textRenderer: TextRenderer,
     onSelectLayer: (String?) -> Unit,
@@ -224,6 +304,12 @@ fun EditorCanvas(
         }
     }
 
+    val isDragTool = !previewMode && (
+        (activeTool == EditorTool.REPAIR && !autoInkPickMode) ||
+            (activeTool == EditorTool.BRUSH && !pickingCloneSource) ||
+            (activeTool == EditorTool.MULTI && multiSettings.pickMode != MultiPickMode.TAP)
+        )
+
     val touchSlop = LocalViewConfiguration.current.touchSlop
     val latestBitmap by rememberUpdatedState(baseBitmap)
     val latestLayers by rememberUpdatedState(layers)
@@ -237,6 +323,8 @@ fun EditorCanvas(
     val latestPickingClone by rememberUpdatedState(pickingCloneSource)
     val latestMultiSettings by rememberUpdatedState(multiSettings)
     val latestPreviewMode by rememberUpdatedState(previewMode)
+    val latestPanOverride by rememberUpdatedState(panOverrideMode)
+    val latestIsDragTool by rememberUpdatedState(isDragTool)
 
     val latestOnSelect by rememberUpdatedState(onSelectLayer)
     val latestOnOpenProperties by rememberUpdatedState(onOpenLayerProperties)
@@ -255,6 +343,12 @@ fun EditorCanvas(
 
     fun screenToImage(pt: Offset): Offset = Offset((pt.x - panX) / zoom, (pt.y - panY) / zoom)
     fun imageToScreen(ix: Float, iy: Float): Offset = Offset(panX + ix * zoom, panY + iy * zoom)
+
+    fun applyClampedPan(nextX: Float, nextY: Float) {
+        val (cx, cy) = CanvasViewportMath.clampPan(nextX, nextY, viewportW, viewportH, imgW, imgH, zoom)
+        panX = cx
+        panY = cy
+    }
 
     fun clearLivePreviews() {
         liveStrokePoints = emptyList()
@@ -301,14 +395,17 @@ fun EditorCanvas(
                     var startAngleRad = 0.0
 
                     val isPreview = latestPreviewMode
+                    val panOnlyNow = !isPreview && latestPanOverride && latestIsDragTool
                     val toolNow = if (isPreview) EditorTool.SELECT else latestTool
                     val inImageStart = startImg.x >= 0f && startImg.y >= 0f &&
-                        startImg.x < baseBitmap.width && startImg.y < baseBitmap.height
+                        startImg.x < imgW && startImg.y < imgH
 
                     val strokeBuf = ArrayList<Pair<Float, Float>>()
 
-                    // Inisialisasi mode khusus Fase 3B pada 1 jari
-                    if (toolNow == EditorTool.EYEDROPPER && inImageStart) {
+                    // Inisialisasi mode khusus Fase 3B pada 1 jari (dilewati saat mode Geser sementara aktif)
+                    if (panOnlyNow) {
+                        // Hanya geser/scroll kanvas dengan 1 jari
+                    } else if (toolNow == EditorTool.EYEDROPPER && inImageStart) {
                         activeLoupeScreenPos = startScreen
                         activeLoupeSample = LoupeSampler.sampleBitmap11x11(
                             latestBitmap,
@@ -428,9 +525,10 @@ fun EditorCanvas(
                                 val oldZoom = zoom
                                 val newZoom = (oldZoom * zoomChange).coerceIn(0.15f, 8f)
                                 val ratio = newZoom / oldZoom
-                                panX = centroid.x - (centroid.x - panX) * ratio + panChange.x
-                                panY = centroid.y - (centroid.y - panY) * ratio + panChange.y
+                                val nextPanX = centroid.x - (centroid.x - panX) * ratio + panChange.x
+                                val nextPanY = centroid.y - (centroid.y - panY) * ratio + panChange.y
                                 zoom = newZoom
+                                applyClampedPan(nextPanX, nextPanY)
                             }
                             event.changes.forEach { it.consume() }
                             continue
@@ -447,6 +545,15 @@ fun EditorCanvas(
                         val totalDist = hypot(curScreen.x - startScreen.x, curScreen.y - startScreen.y)
                         if (!movedBeyondSlop && totalDist > touchSlop) {
                             movedBeyondSlop = true
+                        }
+
+                        if (panOnlyNow) {
+                            if (movedBeyondSlop) {
+                                val delta = change.position - change.previousPosition
+                                applyClampedPan(panX + delta.x, panY + delta.y)
+                                change.consume()
+                            }
+                            continue
                         }
 
                         when (toolNow) {
@@ -473,6 +580,10 @@ fun EditorCanvas(
                                         liveRect = startImg to curImg
                                     }
                                     change.consume()
+                                } else if (movedBeyondSlop) {
+                                    val delta = change.position - change.previousPosition
+                                    applyClampedPan(panX + delta.x, panY + delta.y)
+                                    change.consume()
                                 }
                             }
                             EditorTool.BRUSH -> {
@@ -491,13 +602,17 @@ fun EditorCanvas(
                                                     dstOriginY = startImg.y,
                                                     srcOriginX = cs.first,
                                                     srcOriginY = cs.second,
-                                                    imgW = baseBitmap.width,
-                                                    imgH = baseBitmap.height,
+                                                    imgW = imgW,
+                                                    imgH = imgH,
                                                     clampToBounds = true
                                                 )
                                             }
                                         }
                                     }
+                                    change.consume()
+                                } else if (latestPickingClone && movedBeyondSlop) {
+                                    val delta = change.position - change.previousPosition
+                                    applyClampedPan(panX + delta.x, panY + delta.y)
                                     change.consume()
                                 }
                             }
@@ -517,7 +632,7 @@ fun EditorCanvas(
                                             DragMode.RESIZE_WIDTH -> {
                                                 val rad = -Math.toRadians(orig.angle.toDouble())
                                                 val localDx = dxImg * cos(rad) - dyImg * sin(rad)
-                                                val newW = (orig.w + localDx * 2.0).coerceIn(40.0, baseBitmap.width.toDouble())
+                                                val newW = (orig.w + localDx * 2.0).coerceIn(40.0, imgW.toDouble())
                                                 latestOnUpdate(
                                                     orig.copy(w = newW, rows = null),
                                                     "resize_${orig.id}"
@@ -557,8 +672,7 @@ fun EditorCanvas(
                                         change.consume()
                                     } else {
                                         val delta = change.position - change.previousPosition
-                                        panX += delta.x
-                                        panY += delta.y
+                                        applyClampedPan(panX + delta.x, panY + delta.y)
                                         change.consume()
                                     }
                                 }
@@ -567,9 +681,19 @@ fun EditorCanvas(
                                 if (latestMultiSettings.pickMode != MultiPickMode.TAP) {
                                     liveRect = startImg to curImg
                                     change.consume()
+                                } else if (movedBeyondSlop) {
+                                    val delta = change.position - change.previousPosition
+                                    applyClampedPan(panX + delta.x, panY + delta.y)
+                                    change.consume()
                                 }
                             }
-                            EditorTool.CLEAN, EditorTool.TEXT -> Unit
+                            EditorTool.CLEAN, EditorTool.TEXT -> {
+                                if (movedBeyondSlop) {
+                                    val delta = change.position - change.previousPosition
+                                    applyClampedPan(panX + delta.x, panY + delta.y)
+                                    change.consume()
+                                }
+                            }
                         }
                     }
 
@@ -578,7 +702,7 @@ fun EditorCanvas(
                     val finishedRect = liveRect
                     clearLivePreviews()
 
-                    if (!multiTouchActive) {
+                    if (!multiTouchActive && !panOnlyNow) {
                         val ix = startImg.x.toDouble()
                         val iy = startImg.y.toDouble()
                         when (toolNow) {
@@ -905,6 +1029,112 @@ fun EditorCanvas(
                 viewportW = viewportW,
                 viewportH = viewportH
             )
+        }
+
+        // Scrollbar vertikal interaktif (bisa ditarik 1 jempol di semua mode tanpa memicu alat kanvas)
+        val scaledH = imgH * zoom
+        if (viewportH > 0f && scaledH > viewportH + 4f) {
+            val density = LocalDensity.current
+            var trackHeightPx by remember { mutableFloatStateOf(0f) }
+            var draggingThumb by remember { mutableStateOf(false) }
+            val latestZoomForScroll by rememberUpdatedState(zoom)
+            val latestViewportH by rememberUpdatedState(viewportH)
+
+            val thumbFrac = CanvasViewportMath.thumbFraction(viewportH, scaledH)
+            val scrollFrac = CanvasViewportMath.verticalScrollFraction(panY, viewportH, scaledH)
+            val minThumbPx = with(density) { 40.dp.toPx() }
+            val thumbPx = if (trackHeightPx > 0f) (trackHeightPx * thumbFrac).coerceIn(minThumbPx, trackHeightPx) else minThumbPx
+            val maxThumbOffsetPx = (trackHeightPx - thumbPx).coerceAtLeast(0f)
+            val thumbOffsetPx = (scrollFrac * maxThumbOffsetPx).coerceIn(0f, maxThumbOffsetPx)
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .padding(end = 10.dp, top = 12.dp, bottom = 12.dp)
+                    .width(28.dp)
+                    .onSizeChanged { trackHeightPx = it.height.toFloat() }
+                    .pointerInput(pageId, imgH) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            draggingThumb = true
+                            try {
+                                fun updateFromY(yPx: Float) {
+                                    val sh = imgH * latestZoomForScroll
+                                    val vh = latestViewportH
+                                    val tf = CanvasViewportMath.thumbFraction(vh, sh)
+                                    val tPx = (trackHeightPx * tf).coerceIn(minThumbPx, trackHeightPx)
+                                    val travel = (trackHeightPx - tPx).coerceAtLeast(1f)
+                                    val frac = ((yPx - tPx / 2f) / travel).coerceIn(0f, 1f)
+                                    val newPanY = CanvasViewportMath.panYFromScrollFraction(frac, vh, sh)
+                                    applyClampedPan(panX, newPanY)
+                                }
+                                updateFromY(down.position.y)
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val active = ev.changes.firstOrNull { it.pressed } ?: break
+                                    active.consume()
+                                    updateFromY(active.position.y)
+                                }
+                            } finally {
+                                draggingThumb = false
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.TopEnd
+            ) {
+                if (trackHeightPx > 0f) {
+                    val thumbAlpha = when {
+                        draggingThumb -> 0.80f
+                        previewMode -> 0.22f
+                        else -> 0.50f
+                    }
+                    Surface(
+                        color = InkoraInk.copy(alpha = thumbAlpha),
+                        shape = RoundedCornerShape(99.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = if (previewMode && !draggingThumb) 0.35f else 0.75f)),
+                        modifier = Modifier
+                            .offset { IntOffset(0, thumbOffsetPx.roundToInt()) }
+                            .width(if (draggingThumb) 7.dp else 5.dp)
+                            .height(with(density) { thumbPx.toDp() })
+                    ) {}
+                }
+            }
+        }
+
+        // Toggle cepat "Geser" (pan sementara 1 jari) khusus alat seret (Pulihkan, Kuas, Multi Area/Pindai)
+        if (isDragTool) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                shadowElevation = 5.dp,
+                color = if (panOverrideMode) InkoraBlue else Color.White,
+                border = if (panOverrideMode) null else BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 10.dp, end = 42.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(onClick = onTogglePanOverride)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PanTool,
+                        contentDescription = "Mode Geser",
+                        tint = if (panOverrideMode) Color.White else InkoraInk,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Geser",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (panOverrideMode) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (panOverrideMode) Color.White else InkoraInk
+                    )
+                }
+            }
         }
     }
 }
