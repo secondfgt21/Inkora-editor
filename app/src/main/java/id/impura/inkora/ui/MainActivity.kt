@@ -8,16 +8,19 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import id.impura.inkora.editor.BundledFont
+import id.impura.inkora.editor.ExportManager
 import id.impura.inkora.ui.editor.EditorScreen
 import id.impura.inkora.ui.theme.InkoraTheme
 
 /**
- * Titik masuk utama **Inkora Mobile** (Fase 3A — UI Editor Inti).
+ * Titik masuk utama **Inkora Mobile** (Fase 4 — Finalisasi Mobile).
  */
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Bersihkan cache halaman/undo/share yatim dari sesi sebelumnya tanpa menyentuh filesDir.
+        ExportManager.cleanupOrphanCaches(cacheDir)
 
         val uiFont = runCatching {
             FontFamily(

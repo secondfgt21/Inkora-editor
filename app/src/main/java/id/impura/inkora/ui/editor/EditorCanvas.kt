@@ -147,6 +147,7 @@ fun EditorCanvas(
     pickingCloneSource: Boolean = false,
     multiRegions: List<QueuedRegion> = emptyList(),
     multiSettings: MultiSettings = MultiSettings(),
+    previewMode: Boolean = false,
     textRenderer: TextRenderer,
     onSelectLayer: (String?) -> Unit,
     onCleanTap: (Double, Double) -> Unit,
@@ -212,6 +213,7 @@ fun EditorCanvas(
     val latestCloneSource by rememberUpdatedState(cloneSource)
     val latestPickingClone by rememberUpdatedState(pickingCloneSource)
     val latestMultiSettings by rememberUpdatedState(multiSettings)
+    val latestPreviewMode by rememberUpdatedState(previewMode)
 
     val latestOnSelect by rememberUpdatedState(onSelectLayer)
     val latestOnClean by rememberUpdatedState(onCleanTap)
@@ -261,7 +263,8 @@ fun EditorCanvas(
                     var dragBoxH = 1.0
                     var startAngleRad = 0.0
 
-                    val toolNow = latestTool
+                    val isPreview = latestPreviewMode
+                    val toolNow = if (isPreview) EditorTool.SELECT else latestTool
                     val inImageStart = startImg.x >= 0f && startImg.y >= 0f &&
                         startImg.x < baseBitmap.width && startImg.y < baseBitmap.height
 
@@ -293,7 +296,7 @@ fun EditorCanvas(
                         }
                     } else if (toolNow == EditorTool.MULTI && latestMultiSettings.pickMode != MultiPickMode.TAP) {
                         liveRect = startImg to startImg
-                    } else if (toolNow == EditorTool.SELECT) {
+                    } else if (toolNow == EditorTool.SELECT && !isPreview) {
                         val sel = latestLayers.firstOrNull { it.id == latestSelectedId && it.visible }
                         if (sel != null) {
                             val rendered = latestRendered[sel.id]
@@ -642,7 +645,7 @@ fun EditorCanvas(
                 }
 
                 // Lapisan 2: Mask seleksi Smart Repair (#FF345E semi-transparan)
-                if (!isPeekingOriginal) {
+                if (!isPeekingOriginal && !previewMode) {
                     for (tile in maskTiles) {
                         drawImage(
                             image = tile.image,
@@ -653,7 +656,7 @@ fun EditorCanvas(
                 }
 
                 // Pratinjau sapuan in-flight (Pulihkan atau Kuas Cat)
-                if (liveStrokePoints.isNotEmpty()) {
+                if (!previewMode && liveStrokePoints.isNotEmpty()) {
                     val isRepair = activeTool == EditorTool.REPAIR
                     val strokeW = if (isRepair) {
                         repairSettings.brushSize.toFloat().coerceAtLeast(2f)
@@ -691,7 +694,7 @@ fun EditorCanvas(
 
                 // Pratinjau kotak seleksi in-flight (Pulihkan mode Kotak / Multi Area & Pindai)
                 val lr = liveRect
-                if (lr != null && (activeTool == EditorTool.REPAIR || activeTool == EditorTool.MULTI)) {
+                if (!previewMode && lr != null && (activeTool == EditorTool.REPAIR || activeTool == EditorTool.MULTI)) {
                     val left = min(lr.first.x, lr.second.x)
                     val top = min(lr.first.y, lr.second.y)
                     val rw = abs(lr.second.x - lr.first.x)
@@ -734,7 +737,7 @@ fun EditorCanvas(
             }
 
             // Penanda antrean Multi balon (kontur/kotak tipis + lencana nomor urut 1, 2, 3...)
-            if (multiRegions.isNotEmpty()) {
+            if (!previewMode && multiRegions.isNotEmpty()) {
                 val badgePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
                     color = android.graphics.Color.WHITE
                     textSize = 26f
@@ -780,7 +783,7 @@ fun EditorCanvas(
             }
 
             // Crosshair penanda titik sumber Clone Stamp (koordinat layar)
-            if (activeTool == EditorTool.BRUSH && brushSettings.mode == BrushMode.CLONE) {
+            if (!previewMode && activeTool == EditorTool.BRUSH && brushSettings.mode == BrushMode.CLONE) {
                 val srcPt = liveCloneSourcePos ?: cloneSource
                 if (srcPt != null) {
                     val sc = imageToScreen(srcPt.first, srcPt.second)
@@ -794,7 +797,7 @@ fun EditorCanvas(
 
             // Overlay seleksi & handle TextLayer dalam koordinat layar
             val sel = layers.firstOrNull { it.id == selectedLayerId && it.visible }
-            if (sel != null && activeTool == EditorTool.SELECT) {
+            if (!previewMode && sel != null && activeTool == EditorTool.SELECT) {
                 val rendered = renderedLayers[sel.id]
                 val contentH = rendered?.contentHeight ?: (sel.size * 1.3)
                 val rad = Math.toRadians(sel.angle.toDouble())

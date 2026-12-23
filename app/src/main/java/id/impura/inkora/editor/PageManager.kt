@@ -205,6 +205,48 @@ class PageManager(
         activeIndex = 0
     }
 
+    /** Daftar seluruh halaman untuk ekspor massal atau simpan `.inkora`. */
+    fun allPages(): List<EditorPageRecord> = pages.toList()
+
+    /** Memastikan berkas PNG halaman pada [index] sudah tersimpan di disk tanpa membuang bitmap aktif. */
+    fun ensurePagePngFile(index: Int): File {
+        val rec = pages[index]
+        if (rec.activeBitmap != null) {
+            rec.flushBitmapToDisk(recycleRam = false)
+        }
+        return rec.cachePngFile
+    }
+
+    /** Mengganti seluruh isi proyek dengan halaman-halaman yang dimuat dari `.inkora`. */
+    fun loadLoadedPages(loaded: List<LoadedPageData>, targetActiveIndex: Int): EditorPageRecord {
+        clearAll()
+        loaded.forEachIndexed { idx, lp ->
+            val id = UUID.randomUUID().toString()
+            val undoDir = File(undoRootDir, "page_$id")
+            val pngFile = File(pagesDir, "page_$id.png")
+            lp.imageFile.copyTo(pngFile, overwrite = true)
+            runCatching { lp.imageFile.delete() }
+            val rec = EditorPageRecord(
+                id = id,
+                title = lp.title,
+                width = lp.width.coerceAtLeast(1),
+                height = lp.height.coerceAtLeast(1),
+                layers = lp.layers,
+                selectedLayerId = null,
+                multiQueue = lp.multiQueue,
+                undoManager = UndoManager(cacheDir = undoDir, storage = BitmapPngPatchStorage),
+                cachePngFile = pngFile,
+                activeBitmap = null
+            )
+            pages.add(rec)
+            if (idx == targetActiveIndex) {
+                rec.ensureLoadedBitmap()
+            }
+        }
+        activeIndex = targetActiveIndex.coerceIn(0, pages.lastIndex)
+        return pages[activeIndex].apply { ensureLoadedBitmap() }
+    }
+
     private fun offloadInactivePages(keepIndex: Int) {
         pages.forEachIndexed { idx, p ->
             if (idx != keepIndex && p.activeBitmap != null) {

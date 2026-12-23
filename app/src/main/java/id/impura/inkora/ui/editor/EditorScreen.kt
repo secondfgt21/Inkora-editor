@@ -3,6 +3,7 @@ package id.impura.inkora.ui.editor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -45,13 +46,17 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FormatAlignCenter
 import androidx.compose.material.icons.filled.FormatBold
 import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FormatUnderlined
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Healing
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
@@ -101,6 +106,9 @@ import id.impura.inkora.editor.CanvasPaintOps
 import id.impura.inkora.editor.DemoPages
 import id.impura.inkora.editor.EditorPageRecord
 import id.impura.inkora.editor.EditorTool
+import id.impura.inkora.editor.ExportAndDecodeSafety
+import id.impura.inkora.editor.ExportManager
+import id.impura.inkora.editor.ExportMode
 import id.impura.inkora.editor.HarvestBox
 import id.impura.inkora.editor.HarvestRoiResult
 import id.impura.inkora.editor.InkoraFontManager
@@ -109,6 +117,9 @@ import id.impura.inkora.editor.MultiPickMode
 import id.impura.inkora.editor.MultiRegionManager
 import id.impura.inkora.editor.MultiSettings
 import id.impura.inkora.editor.PageManager
+import id.impura.inkora.editor.ProjectPageSnapshot
+import id.impura.inkora.editor.ProjectSnapshot
+import id.impura.inkora.editor.ProjectStorage
 import id.impura.inkora.editor.QueuedRegion
 import id.impura.inkora.editor.RepairMaskHelper
 import id.impura.inkora.editor.RepairSettings
@@ -231,6 +242,17 @@ fun EditorScreen(
     var showPagesSheet by remember { mutableStateOf(false) }
     var pendingAddPageFromGallery by remember { mutableStateOf(false) }
 
+    // State Fase 4: Ekspor 5 mode, Proyek .inkora, Impor Multi, Pratinjau Layar Penuh
+    var projectTitle by remember { mutableStateOf("Latihan Multi V5") }
+    var hasUnsavedChanges by remember { mutableStateOf(false) }
+    var rustEngineVersion by remember { mutableStateOf("Memeriksa...") }
+    var isFullscreenPreview by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
+    var showProjectSheet by remember { mutableStateOf(false) }
+    var pendingConfirmMessage by remember { mutableStateOf<String?>(null) }
+    var pendingConfirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingLegacyExport by remember { mutableStateOf<Pair<ExportMode, Int>?>(null) }
+
     var showPropertiesSheet by remember { mutableStateOf(false) }
     var colorPickerTarget by remember { mutableStateOf<ColorTarget?>(null) }
     var availableFonts by remember { mutableStateOf(fontManager.availableFamilies()) }
@@ -240,6 +262,17 @@ fun EditorScreen(
     var busyMessage by remember { mutableStateOf<String?>(null) }
 
     val activeUndoManager: UndoManager<Bitmap> = currentPageRec.undoManager
+
+    LaunchedEffect(engine) {
+        rustEngineVersion = when (val ver = engine.getEngineVersion()) {
+            is EngineResult.Success -> ver.data
+            is EngineResult.Failure -> "Offline (${ver.code})"
+        }
+    }
+
+    LaunchedEffect(undoVersion) {
+        if (undoVersion > 0) hasUnsavedChanges = true
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -917,6 +950,236 @@ fun EditorScreen(
         }
     }
 
+    // Impor Multi-Gambar (PickMultipleVisualMedia) + decode aman OOM + offload halaman non-aktif
+    val multiImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 30)
+    ) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            var added = 0
+            var failed = 0
+            var downsampledCount = 0
+            try {
+                pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                var latestRec = currentPageRec
+                uris.forEachIndexed { idx, uri ->
+                    busyMessage = "Mengimpor gambar ${idx + 1}/${uris.size}..."
+                    val decoded = ExportManager.decodeUriSafely(context, uri)
+                    decoded.onSuccess { res ->
+                        if (res.downsampledFactor > 1) downsampledCount++
+                        latestRec = withContext(Dispatchers.IO) {
+                            pageManager.addPage("Halaman ${pageManager.pageCount + 1}", res.bitmap)
+                        }
+                        added++
+                    }.onFailure { failed++ }
+                }
+                if (added > 0) {
+                    bindActivePage(latestRec)
+                    val note = buildString {
+                        append("$added halaman ditambahkan.")
+                        if (downsampledCount > 0) append(" ($downsampledCount gambar super besar disesuaikan otomatis agar aman RAM)")
+                        if (failed > 0) append(" $failed gagal.")
+                    }
+                    showToast(note)
+                } else {
+                    showToast("Gagal mengimpor gambar yang dipilih.")
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    // Simpan proyek .inkora streaming
+    val projectSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            busyMessage = "Menyimpan proyek .inkora..."
+            try {
+                pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                val saved = withContext(Dispatchers.IO) {
+                    val records = pageManager.allPages()
+                    val pageSnaps = records.mapIndexed { idx, rec ->
+                        val pngFile = pageManager.ensurePagePngFile(idx)
+                        ProjectPageSnapshot(
+                            title = rec.title,
+                            width = rec.width,
+                            height = rec.height,
+                            imageFile = pngFile,
+                            layers = rec.layers,
+                            multiQueue = rec.multiQueue
+                        )
+                    }
+                    val snapshot = ProjectSnapshot(
+                        title = projectTitle.ifBlank { "Proyek Inkora" },
+                        activePageIndex = pageManager.activeIndex,
+                        scriptQueue = scriptQueue,
+                        pages = pageSnaps
+                    )
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        ProjectStorage.writeProjectStreaming(snapshot, out)
+                    } ?: Result.failure(IllegalStateException("Tidak dapat menulis berkas proyek."))
+                }
+                saved.onSuccess {
+                    hasUnsavedChanges = false
+                    showToast("Proyek \"${projectTitle}\" tersimpan.")
+                }.onFailure { err ->
+                    showToast("Gagal menyimpan proyek: ${err.message ?: "kesalahan I/O"}")
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    // Buka proyek .inkora streaming (bebas OOM untuk proyek web dengan Base64 besar)
+    val projectOpenLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            busyMessage = "Membuka proyek .inkora..."
+            try {
+                val loaded = withContext(Dispatchers.IO) {
+                    val tmpDir = File(context.cacheDir, "inkora_project_tmp")
+                    context.contentResolver.openInputStream(uri)?.use { input ->
+                        ProjectStorage.readProjectStreaming(input, tmpDir)
+                    } ?: Result.failure(IllegalStateException("Tidak dapat membuka berkas proyek."))
+                }
+                loaded.onSuccess { data ->
+                    val activeRec = withContext(Dispatchers.IO) {
+                        pageManager.loadLoadedPages(data.pages, data.activePageIndex)
+                    }
+                    projectTitle = data.title
+                    scriptQueue = data.scriptQueue
+                    bindActivePage(activeRec)
+                    hasUnsavedChanges = false
+                    showToast("Proyek \"${data.title}\" dimuat (${data.pages.size} halaman).")
+                }.onFailure { err ->
+                    showToast(err.message ?: "Berkas proyek .inkora rusak atau tidak valid.")
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    // Fallback ekspor CreateDocument untuk Android 8–9 (API 26–28)
+    val legacyExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("*/*")
+    ) { uri: Uri? ->
+        val req = pendingLegacyExport
+        pendingLegacyExport = null
+        if (uri == null || req == null) return@rememberLauncherForActivityResult
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            busyMessage = "Mengekspor ${req.first.labelId}..."
+            try {
+                val (bmp, shouldRecycle) = ExportManager.compositePage(baseBitmap, layers, req.first, textRenderer)
+                try {
+                    val res = ExportManager.writeToDocumentUri(context, uri, bmp, req.first, req.second)
+                    res.onSuccess { showToast("Berhasil diekspor (${req.first.extension.uppercase()}).") }
+                        .onFailure { showToast(it.message ?: "Gagal mengekspor gambar.") }
+                } finally {
+                    if (shouldRecycle && !bmp.isRecycled) bmp.recycle()
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun runExportToGallery(mode: ExportMode, quality: Int, allPages: Boolean) {
+        if (activeJob?.isActive == true) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            pendingLegacyExport = mode to quality
+            val fileName = ExportAndDecodeSafety.buildExportFileName(projectTitle, pageIndex, pageCount, mode)
+            legacyExportLauncher.launch(fileName)
+            return
+        }
+        activeJob = scope.launch {
+            try {
+                pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                if (!allPages || pageManager.pageCount <= 1) {
+                    busyMessage = "Mengekspor ${mode.labelId}..."
+                    val fileName = ExportAndDecodeSafety.buildExportFileName(projectTitle, pageIndex, pageCount, mode)
+                    val (bmp, shouldRecycle) = ExportManager.compositePage(baseBitmap, layers, mode, textRenderer)
+                    try {
+                        val res = ExportManager.saveToMediaStore(context, bmp, fileName, mode, quality)
+                        res.onSuccess { showToast("Tersimpan ke Galeri (Pictures/Inkora/$fileName).") }
+                            .onFailure { showToast(it.message ?: "Gagal menyimpan ke Galeri.") }
+                    } finally {
+                        if (shouldRecycle && !bmp.isRecycled) bmp.recycle()
+                    }
+                } else {
+                    val records = pageManager.allPages()
+                    var okCount = 0
+                    for (idx in records.indices) {
+                        busyMessage = "Mengekspor halaman ${idx + 1}/${records.size}..."
+                        val rec = records[idx]
+                        val wasLoaded = rec.activeBitmap != null && !rec.activeBitmap!!.isRecycled
+                        val pageBmp = withContext(Dispatchers.IO) { rec.ensureLoadedBitmap() }
+                        val (comp, shouldRecycle) = ExportManager.compositePage(pageBmp, rec.layers, mode, textRenderer)
+                        try {
+                            val fileName = ExportAndDecodeSafety.buildExportFileName(projectTitle, idx, records.size, mode)
+                            val res = ExportManager.saveToMediaStore(context, comp, fileName, mode, quality)
+                            if (res.isSuccess) okCount++
+                        } finally {
+                            if (shouldRecycle && !comp.isRecycled) comp.recycle()
+                            if (!wasLoaded && idx != pageManager.activeIndex) {
+                                rec.activeBitmap?.recycle()
+                                rec.activeBitmap = null
+                            }
+                        }
+                    }
+                    showToast("$okCount dari ${records.size} halaman tersimpan ke Pictures/Inkora.")
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun runShareCurrentPage(mode: ExportMode, quality: Int) {
+        if (activeJob?.isActive == true) return
+        activeJob = scope.launch {
+            busyMessage = "Menyiapkan berkas untuk dibagikan..."
+            try {
+                val fileName = ExportAndDecodeSafety.buildExportFileName(projectTitle, pageIndex, pageCount, mode)
+                val (bmp, shouldRecycle) = ExportManager.compositePage(baseBitmap, layers, mode, textRenderer)
+                try {
+                    val intentRes = ExportManager.createShareIntent(context, bmp, fileName, mode, quality)
+                    intentRes.onSuccess { chooser -> context.startActivity(chooser) }
+                        .onFailure { showToast(it.message ?: "Gagal membuka Sharesheet.") }
+                } finally {
+                    if (shouldRecycle && !bmp.isRecycled) bmp.recycle()
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun confirmIfUnsaved(message: String, action: () -> Unit) {
+        if (!hasUnsavedChanges) {
+            action()
+        } else {
+            pendingConfirmMessage = message
+            pendingConfirmAction = action
+        }
+    }
+
     // --- Fase 3A: Alat Bersih (kini juga mendukung Gaya Utama otomatis dari BubbleStyleStore!) ---
 
     fun handleCleanTap(ix: Double, iy: Double) {
@@ -1015,9 +1278,13 @@ fun EditorScreen(
         }
     }
 
-    // Penanganan tombol Back rapi
+    // Penanganan tombol Back rapi (termasuk keluar dari Pratinjau Layar Penuh)
     BackHandler(
-        enabled = colorPickerTarget != null ||
+        enabled = isFullscreenPreview ||
+            pendingConfirmAction != null ||
+            showExportSheet ||
+            showProjectSheet ||
+            colorPickerTarget != null ||
             showPropertiesSheet ||
             showRepairOptionsSheet ||
             showBrushOptionsSheet ||
@@ -1031,6 +1298,13 @@ fun EditorScreen(
             activeTool != EditorTool.SELECT
     ) {
         when {
+            isFullscreenPreview -> isFullscreenPreview = false
+            pendingConfirmAction != null -> {
+                pendingConfirmAction = null
+                pendingConfirmMessage = null
+            }
+            showExportSheet -> showExportSheet = false
+            showProjectSheet -> showProjectSheet = false
             colorPickerTarget != null -> colorPickerTarget = null
             showPropertiesSheet -> showPropertiesSheet = false
             showRepairOptionsSheet -> showRepairOptionsSheet = false
@@ -1057,22 +1331,23 @@ fun EditorScreen(
         modifier = Modifier.fillMaxSize(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
+            if (!isFullscreenPreview) {
             Surface(tonalElevation = 2.dp, shadowElevation = 2.dp, color = Color.White) {
                 Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Inkora",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = InkoraBlue,
-                                modifier = Modifier.padding(horizontal = 6.dp)
-                            )
+                            IconButton(
+                                onClick = { showProjectSheet = true },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Default.Folder, contentDescription = "Proyek .inkora", tint = InkoraBlue, modifier = Modifier.size(21.dp))
+                            }
                             IconButton(
                                 onClick = {
                                     pendingAddPageFromGallery = false
@@ -1080,7 +1355,7 @@ fun EditorScreen(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Impor gambar", modifier = Modifier.size(20.dp))
                             }
@@ -1103,7 +1378,7 @@ fun EditorScreen(
                                             bindActivePage(rec)
                                         }
                                     },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(26.dp)
                                 ) {
                                     Icon(Icons.Default.ChevronLeft, contentDescription = "Halaman sebelumnya", modifier = Modifier.size(18.dp))
                                 }
@@ -1132,7 +1407,7 @@ fun EditorScreen(
                                             bindActivePage(rec)
                                         }
                                     },
-                                    modifier = Modifier.size(28.dp)
+                                    modifier = Modifier.size(26.dp)
                                 ) {
                                     Icon(Icons.Default.ChevronRight, contentDescription = "Halaman berikutnya", modifier = Modifier.size(18.dp))
                                 }
@@ -1141,6 +1416,20 @@ fun EditorScreen(
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
+                                enabled = busyMessage == null,
+                                onClick = { isFullscreenPreview = true },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.Fullscreen, contentDescription = "Pratinjau layar penuh", modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(
+                                enabled = busyMessage == null,
+                                onClick = { showExportSheet = true },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(Icons.Default.SaveAlt, contentDescription = "Ekspor gambar", tint = InkoraBlue, modifier = Modifier.size(20.dp))
+                            }
+                            IconButton(
                                 enabled = canUndo && busyMessage == null,
                                 onClick = {
                                     val res = activeUndoManager.undo(baseBitmap) ?: return@IconButton
@@ -1148,9 +1437,10 @@ fun EditorScreen(
                                     selectedLayerId = res.selectedLayerId
                                     if (res.rasterChanged) bitmapRevision++
                                     undoVersion++
-                                }
+                                },
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Urungkan")
+                                Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Urungkan", modifier = Modifier.size(20.dp))
                             }
                             IconButton(
                                 enabled = canRedo && busyMessage == null,
@@ -1160,9 +1450,10 @@ fun EditorScreen(
                                     selectedLayerId = res.selectedLayerId
                                     if (res.rasterChanged) bitmapRevision++
                                     undoVersion++
-                                }
+                                },
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Ulangi")
+                                Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Ulangi", modifier = Modifier.size(20.dp))
                             }
                         }
                     }
@@ -1276,8 +1567,10 @@ fun EditorScreen(
                     }
                 }
             }
+            }
         },
         bottomBar = {
+            if (!isFullscreenPreview) {
             // Bottom bar scrollable horizontal agar 8 alat/menu tetap lapang & responsif di layar HP
             Surface(tonalElevation = 3.dp, shadowElevation = 6.dp, color = Color.White) {
                 Row(
@@ -1342,6 +1635,7 @@ fun EditorScreen(
                     )
                 }
             }
+            }
         }
     ) { innerPadding ->
         Box(
@@ -1367,6 +1661,7 @@ fun EditorScreen(
                 pickingCloneSource = pickingCloneSource,
                 multiRegions = multiQueue,
                 multiSettings = multiSettings,
+                previewMode = isFullscreenPreview,
                 textRenderer = textRenderer,
                 onSelectLayer = { id ->
                     selectedLayerId = id
@@ -1440,6 +1735,29 @@ fun EditorScreen(
                 }
             )
 
+            // Tombol keluar Pratinjau Layar Penuh
+            if (isFullscreenPreview) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    shadowElevation = 6.dp,
+                    color = InkoraInk.copy(alpha = 0.88f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(12.dp)
+                        .clickable { isFullscreenPreview = false }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.FullscreenExit, contentDescription = "Keluar pratinjau", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Text("Keluar Pratinjau", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+
             // Indikator loading + tombol Batal coroutine (CancelToken)
             if (busyMessage != null) {
                 Surface(
@@ -1471,6 +1789,77 @@ fun EditorScreen(
                 }
             }
         }
+    }
+
+    // --- Sheets Fase 4: Ekspor 5 Mode, Proyek .inkora, Konfirmasi Belum Disimpan ---
+
+    if (showExportSheet) {
+        ExportSheet(
+            pageCount = pageCount,
+            activePageWidth = baseBitmap.width,
+            activePageHeight = baseBitmap.height,
+            onExportToGallery = ::runExportToGallery,
+            onShareCurrentPage = ::runShareCurrentPage,
+            onDismiss = { showExportSheet = false }
+        )
+    }
+
+    if (showProjectSheet) {
+        ProjectSheet(
+            projectTitle = projectTitle,
+            pageCount = pageCount,
+            hasUnsavedChanges = hasUnsavedChanges,
+            rustEngineVersion = rustEngineVersion,
+            onTitleChange = { projectTitle = it },
+            onSaveProject = {
+                val safeName = ExportAndDecodeSafety.sanitizeFileBase(projectTitle) + ".inkora"
+                projectSaveLauncher.launch(safeName)
+            },
+            onOpenProject = {
+                confirmIfUnsaved("Proyek saat ini memiliki perubahan yang belum disimpan. Tetap buka proyek lain?") {
+                    projectOpenLauncher.launch(arrayOf("application/octet-stream", "application/json", "*/*"))
+                }
+            },
+            onImportMultipleImages = {
+                multiImagePicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onNewPracticeProject = {
+                confirmIfUnsaved("Muat ulang Halaman Latihan Multi V5? Perubahan proyek saat ini akan diganti.") {
+                    scope.launch {
+                        val rec = withContext(Dispatchers.IO) {
+                            pageManager.initWithFirstPage("Latihan Multi V5", DemoPages.createPracticePage(fontManager))
+                        }
+                        projectTitle = "Latihan Multi V5"
+                        scriptQueue = ScriptQueueState()
+                        bindActivePage(rec)
+                        hasUnsavedChanges = false
+                        showToast("Halaman Latihan Multi V5 dimuat ulang.")
+                    }
+                }
+            },
+            onDismiss = { showProjectSheet = false }
+        )
+    }
+
+    val confirmAct = pendingConfirmAction
+    val confirmMsg = pendingConfirmMessage
+    if (confirmAct != null && confirmMsg != null) {
+        UnsavedChangesDialog(
+            title = "Perubahan Belum Disimpan",
+            message = confirmMsg,
+            confirmLabel = "Lanjutkan",
+            onConfirm = {
+                pendingConfirmAction = null
+                pendingConfirmMessage = null
+                confirmAct()
+            },
+            onDismiss = {
+                pendingConfirmAction = null
+                pendingConfirmMessage = null
+            }
+        )
     }
 
     // --- Sheets Fase 3B ---
