@@ -39,9 +39,26 @@ enum class EditorTool(val labelId: String) {
     CLEAN("Bersih"),
     REPAIR("Pulihkan"),
     BRUSH("Kuas"),
+    MULTI("Multi"),
     TEXT("Teks"),
     EYEDROPPER("Pipet")
 }
+
+enum class MultiPickMode(val labelId: String) {
+    TAP("Ketuk"),
+    AREA("Area"),
+    SCAN("Pindai")
+}
+
+data class MultiSettings(
+    val pickMode: MultiPickMode = MultiPickMode.SCAN,
+    val rtl: Boolean = false,
+    val areaKind: BubbleKind = BubbleKind.DIALOG,
+    val tolerance: Int = 32,
+    val autoClean: Boolean = true,
+    val autoFit: Boolean = true,
+    val autoStyles: Boolean = true
+)
 
 enum class RepairSelectionShape(val labelId: String) {
     BRUSH("Kuas"),

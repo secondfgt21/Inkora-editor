@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -42,6 +43,9 @@ import id.impura.inkora.editor.EditorTool
 import id.impura.inkora.editor.LastRepairSnapshot
 import id.impura.inkora.editor.LoupeSample
 import id.impura.inkora.editor.LoupeSampler
+import id.impura.inkora.editor.MultiPickMode
+import id.impura.inkora.editor.MultiSettings
+import id.impura.inkora.editor.QueuedRegion
 import id.impura.inkora.editor.RepairMaskHelper
 import id.impura.inkora.editor.RepairSelectionShape
 import id.impura.inkora.editor.RepairSettings
@@ -141,6 +145,8 @@ fun EditorCanvas(
     brushSettings: BrushSettings = BrushSettings(),
     cloneSource: Pair<Float, Float>? = null,
     pickingCloneSource: Boolean = false,
+    multiRegions: List<QueuedRegion> = emptyList(),
+    multiSettings: MultiSettings = MultiSettings(),
     textRenderer: TextRenderer,
     onSelectLayer: (String?) -> Unit,
     onCleanTap: (Double, Double) -> Unit,
@@ -150,6 +156,8 @@ fun EditorCanvas(
     onAutoInkTap: (Double, Double) -> Unit = { _, _ -> },
     onPickCloneSource: (Float, Float) -> Unit = { _, _ -> },
     onBrushStrokeFinished: (List<Pair<Float, Float>>) -> Unit = {},
+    onMultiTap: (Double, Double) -> Unit = { _, _ -> },
+    onMultiBoxFinished: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     onEyedropperCommit: (Int, String) -> Unit = { _, _ -> },
     onUpdateLayerLive: (TextLayer, coalesceKey: String) -> Unit,
     onRequestReflow: (String) -> Unit,
@@ -203,6 +211,7 @@ fun EditorCanvas(
     val latestBrushSettings by rememberUpdatedState(brushSettings)
     val latestCloneSource by rememberUpdatedState(cloneSource)
     val latestPickingClone by rememberUpdatedState(pickingCloneSource)
+    val latestMultiSettings by rememberUpdatedState(multiSettings)
 
     val latestOnSelect by rememberUpdatedState(onSelectLayer)
     val latestOnClean by rememberUpdatedState(onCleanTap)
@@ -212,6 +221,8 @@ fun EditorCanvas(
     val latestOnAutoInk by rememberUpdatedState(onAutoInkTap)
     val latestOnPickClone by rememberUpdatedState(onPickCloneSource)
     val latestOnBrushStroke by rememberUpdatedState(onBrushStrokeFinished)
+    val latestOnMultiTap by rememberUpdatedState(onMultiTap)
+    val latestOnMultiBox by rememberUpdatedState(onMultiBoxFinished)
     val latestOnEyedropper by rememberUpdatedState(onEyedropperCommit)
     val latestOnUpdate by rememberUpdatedState(onUpdateLayerLive)
     val latestOnReflow by rememberUpdatedState(onRequestReflow)
@@ -280,6 +291,8 @@ fun EditorCanvas(
                                 liveCloneSourcePos = latestCloneSource
                             }
                         }
+                    } else if (toolNow == EditorTool.MULTI && latestMultiSettings.pickMode != MultiPickMode.TAP) {
+                        liveRect = startImg to startImg
                     } else if (toolNow == EditorTool.SELECT) {
                         val sel = latestLayers.firstOrNull { it.id == latestSelectedId && it.visible }
                         if (sel != null) {
@@ -508,6 +521,12 @@ fun EditorCanvas(
                                     }
                                 }
                             }
+                            EditorTool.MULTI -> {
+                                if (latestMultiSettings.pickMode != MultiPickMode.TAP) {
+                                    liveRect = startImg to curImg
+                                    change.consume()
+                                }
+                            }
                             EditorTool.CLEAN, EditorTool.TEXT -> Unit
                         }
                     }
@@ -552,6 +571,16 @@ fun EditorCanvas(
                                 } else if (latestBrushSettings.mode == BrushMode.CLONE && latestCloneSource == null && !movedBeyondSlop && inImageStart) {
                                     // Ketukan pertama otomatis menetapkan titik sumber kloning bila belum dipilih
                                     latestOnPickClone(startImg.x, startImg.y)
+                                }
+                            }
+                            EditorTool.MULTI -> {
+                                if (latestMultiSettings.pickMode == MultiPickMode.TAP) {
+                                    if (!movedBeyondSlop && inImageStart) {
+                                        latestOnMultiTap(ix, iy)
+                                    }
+                                } else if (finishedRect != null) {
+                                    val (a, b) = finishedRect
+                                    latestOnMultiBox(a.x, a.y, b.x, b.y)
                                 }
                             }
                             EditorTool.CLEAN -> if (!movedBeyondSlop && inImageStart) latestOnClean(ix, iy)
@@ -660,21 +689,22 @@ fun EditorCanvas(
                     }
                 }
 
-                // Pratinjau kotak seleksi in-flight (Pulihkan mode Kotak)
+                // Pratinjau kotak seleksi in-flight (Pulihkan mode Kotak / Multi Area & Pindai)
                 val lr = liveRect
-                if (lr != null && activeTool == EditorTool.REPAIR) {
+                if (lr != null && (activeTool == EditorTool.REPAIR || activeTool == EditorTool.MULTI)) {
                     val left = min(lr.first.x, lr.second.x)
                     val top = min(lr.first.y, lr.second.y)
                     val rw = abs(lr.second.x - lr.first.x)
                     val rh = abs(lr.second.y - lr.first.y)
                     if (rw > 1f && rh > 1f) {
+                        val isMulti = activeTool == EditorTool.MULTI
                         drawRect(
-                            color = Color(RepairMaskHelper.MASK_COLOR_ARGB),
+                            color = if (isMulti) InkoraBlue.copy(alpha = 0.14f) else Color(RepairMaskHelper.MASK_COLOR_ARGB),
                             topLeft = Offset(left, top),
                             size = Size(rw, rh)
                         )
                         drawRect(
-                            color = Color(0xFFFF345E),
+                            color = if (isMulti) InkoraBlue else Color(0xFFFF345E),
                             topLeft = Offset(left, top),
                             size = Size(rw, rh),
                             style = Stroke(width = 2f / zoom)
@@ -700,6 +730,52 @@ fun EditorCanvas(
                             alpha = (layer.opacity.coerceIn(0, 100) / 100f)
                         )
                     }
+                }
+            }
+
+            // Penanda antrean Multi balon (kontur/kotak tipis + lencana nomor urut 1, 2, 3...)
+            if (multiRegions.isNotEmpty()) {
+                val badgePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.WHITE
+                    textSize = 26f
+                    textAlign = android.graphics.Paint.Align.CENTER
+                    isFakeBoldText = true
+                }
+                val fm = badgePaint.fontMetrics
+                val textOffsetY = -(fm.ascent + fm.descent) / 2f
+
+                multiRegions.forEachIndexed { idx, reg ->
+                    val outline = reg.outline
+                    if (outline != null && outline.size >= 6) {
+                        val poly = Path().apply {
+                            val p0 = imageToScreen(outline[0], outline[1])
+                            moveTo(p0.x, p0.y)
+                            var k = 2
+                            while (k + 1 < outline.size) {
+                                val pt = imageToScreen(outline[k], outline[k + 1])
+                                lineTo(pt.x, pt.y)
+                                k += 2
+                            }
+                            close()
+                        }
+                        drawPath(poly, color = InkoraBlue.copy(alpha = 0.10f))
+                        drawPath(poly, color = InkoraBlue, style = Stroke(width = 2.5f))
+                    } else {
+                        val tl = imageToScreen((reg.x - reg.w / 2.0).toFloat(), (reg.y - reg.h / 2.0).toFloat())
+                        val br = imageToScreen((reg.x + reg.w / 2.0).toFloat(), (reg.y + reg.h / 2.0).toFloat())
+                        val rectSize = Size((br.x - tl.x).coerceAtLeast(2f), (br.y - tl.y).coerceAtLeast(2f))
+                        drawRect(InkoraBlue.copy(alpha = 0.10f), topLeft = tl, size = rectSize)
+                        drawRect(InkoraBlue, topLeft = tl, size = rectSize, style = Stroke(width = 2.5f))
+                    }
+                    val center = imageToScreen(reg.x.toFloat(), reg.y.toFloat())
+                    drawCircle(InkoraBlue, radius = 18f, center = center)
+                    drawCircle(Color.White, radius = 18f, center = center, style = Stroke(width = 2.5f))
+                    drawContext.canvas.nativeCanvas.drawText(
+                        (idx + 1).toString(),
+                        center.x,
+                        center.y + textOffsetY,
+                        badgePaint
+                    )
                 }
             }
 
