@@ -112,20 +112,18 @@ fun MultiQuickBar(
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            MultiPickMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = settings.pickMode == mode,
-                    onClick = { onSettingsChange(settings.copy(pickMode = mode)) },
-                    label = { Text(mode.labelId) }
-                )
-            }
+            InkoraSegmentedControl(
+                options = MultiPickMode.entries.map { SegmentedOption(it, it.labelId) },
+                selected = settings.pickMode,
+                onSelect = { onSettingsChange(settings.copy(pickMode = it)) }
+            )
             if (settings.pickMode == MultiPickMode.SCAN) {
-                FilterChip(
-                    selected = settings.rtl,
-                    onClick = { onSettingsChange(settings.copy(rtl = !settings.rtl)) },
-                    label = { Text(if (settings.rtl) "RTL (←)" else "LTR (→)") }
+                InkoraToggleChip(
+                    label = if (settings.rtl) "RTL (←)" else "LTR (→)",
+                    checked = settings.rtl,
+                    onClick = { onSettingsChange(settings.copy(rtl = !settings.rtl)) }
                 )
             }
             AssistChip(

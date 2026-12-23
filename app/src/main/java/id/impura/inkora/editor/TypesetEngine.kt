@@ -451,4 +451,15 @@ object TypesetEngine {
         )
         return (fitText(layer, freeBox, measurer) ?: layer).copy(w = layer.w)
     }
+
+    /**
+     * Auto-typeset instan untuk `TextLayer` yang terikat pada profil/batas balon (`layer.bubble != null`).
+     * Dipanggil seketika saat isi teks, font, pola baris, target baris, bold/italic, leading, atau tracking diubah
+     * agar kalimat tidak meluber keluar balon.
+     */
+    fun autoRefitIfBound(layer: TextLayer, measurer: TextMeasurer): TextLayer {
+        val b = layer.bubble ?: return layer
+        if (layer.text.isBlank()) return layer.copy(rows = null)
+        return fitText(layer.copy(rows = null), b, measurer) ?: layer
+    }
 }

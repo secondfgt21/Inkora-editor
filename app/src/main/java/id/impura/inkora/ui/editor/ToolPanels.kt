@@ -92,9 +92,117 @@ fun repairMethodLabel(method: RepairMethod): String = when (method) {
     RepairMethod.GRADIENT -> "Gradasi"
 }
 
+/** Pilihan item untuk [InkoraSegmentedControl]. */
+data class SegmentedOption<T>(
+    val value: T,
+    val label: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector? = null
+)
+
+/**
+ * **Segmented Control** tegas bergaya Inkora untuk pilihan saling eksklusif
+ * (`Standar | Smart Repair`, `Kuas | Kotak`, `Cat | Kloning`, `Ketuk | Area | Pindai`).
+ */
+@Composable
+fun <T> InkoraSegmentedControl(
+    options: List<SegmentedOption<T>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xFFE8ECF4))
+            .padding(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        options.forEach { opt ->
+            val active = opt.value == selected
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(17.dp))
+                    .background(if (active) InkoraBlue else Color.Transparent)
+                    .clickable { onSelect(opt.value) }
+                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (opt.icon != null) {
+                    Icon(
+                        imageVector = opt.icon,
+                        contentDescription = null,
+                        tint = if (active) Color.White else Color(0xFF475569),
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+                Text(
+                    text = opt.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                    color = if (active) Color.White else Color(0xFF475569),
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * **Toggle Chip** tegas untuk opsi on/off (`Timpa teks`, `Auto Ink`, `Gabungkan`, `Pilih sumber`, `RTL/LTR`).
+ */
+@Composable
+fun InkoraToggleChip(
+    label: String,
+    checked: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null
+) {
+    val bg = if (checked) Color(0xFFE0E8FF) else Color.White
+    val borderColor = if (checked) InkoraBlue else Color(0xFFCBD5E1)
+    val borderWidth = if (checked) 1.5.dp else 1.dp
+    val contentColor = if (checked) InkoraBlue else Color(0xFF475569)
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg)
+            .border(borderWidth, borderColor, RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (checked) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(14.dp)
+            )
+        } else if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+            color = contentColor,
+            maxLines = 1
+        )
+    }
+}
+
 /**
  * Bar cepat untuk alat **Pulihkan** (Smart Repair Manual):
- * pilih Kuas/Kotak, Auto Ink, Opsi, tombol Terapkan/Hapus seleksi, serta *Tahan untuk lihat awal*.
+ * pilih Kuas/Kotak, toggle Auto Ink, toggle Gabungkan, Opsi, tombol Terapkan/Hapus seleksi, serta *Tahan untuk lihat awal*.
  */
 @Composable
 fun RepairQuickBar(
@@ -114,39 +222,39 @@ fun RepairQuickBar(
         modifier = Modifier
             .fillMaxWidth()
             .background(InkoraShade)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = !autoInkPickMode && settings.shape == RepairSelectionShape.BRUSH,
-                onClick = {
-                    if (autoInkPickMode) onToggleAutoInkPick()
-                    onSettingsChange(settings.copy(shape = RepairSelectionShape.BRUSH))
-                },
-                leadingIcon = { Icon(Icons.Default.Brush, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Kuas") }
+            InkoraSegmentedControl(
+                options = listOf(
+                    SegmentedOption(RepairSelectionShape.BRUSH, "Kuas", Icons.Default.Brush),
+                    SegmentedOption(RepairSelectionShape.RECT, "Kotak", Icons.Default.CropFree)
+                ),
+                selected = if (autoInkPickMode) null else settings.shape,
+                onSelect = { shape ->
+                    if (shape != null) {
+                        if (autoInkPickMode) onToggleAutoInkPick()
+                        onSettingsChange(settings.copy(shape = shape))
+                    }
+                }
             )
-            FilterChip(
-                selected = !autoInkPickMode && settings.shape == RepairSelectionShape.RECT,
-                onClick = {
-                    if (autoInkPickMode) onToggleAutoInkPick()
-                    onSettingsChange(settings.copy(shape = RepairSelectionShape.RECT))
-                },
-                leadingIcon = { Icon(Icons.Default.CropFree, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Kotak") }
+            InkoraToggleChip(
+                label = "Auto Ink",
+                checked = autoInkPickMode,
+                icon = Icons.Default.AutoFixNormal,
+                onClick = onToggleAutoInkPick
             )
-            FilterChip(
-                selected = autoInkPickMode,
-                onClick = onToggleAutoInkPick,
-                leadingIcon = { Icon(Icons.Default.AutoFixNormal, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("Auto Ink") }
+            InkoraToggleChip(
+                label = "Gabungkan",
+                checked = settings.combineStrokes,
+                onClick = { onSettingsChange(settings.copy(combineStrokes = !settings.combineStrokes)) }
             )
             AssistChip(
                 onClick = onOpenOptions,
@@ -368,21 +476,17 @@ fun BrushQuickBar(
             .fillMaxWidth()
             .background(InkoraShade)
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        FilterChip(
-            selected = settings.mode == BrushMode.PAINT,
-            onClick = { onSettingsChange(settings.copy(mode = BrushMode.PAINT)) },
-            leadingIcon = { Icon(Icons.Default.Brush, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text("Cat") }
-        )
-        FilterChip(
-            selected = settings.mode == BrushMode.CLONE,
-            onClick = { onSettingsChange(settings.copy(mode = BrushMode.CLONE)) },
-            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text("Kloning") }
+        InkoraSegmentedControl(
+            options = listOf(
+                SegmentedOption(BrushMode.PAINT, "Cat", Icons.Default.Brush),
+                SegmentedOption(BrushMode.CLONE, "Kloning", Icons.Default.ContentCopy)
+            ),
+            selected = settings.mode,
+            onSelect = { onSettingsChange(settings.copy(mode = it)) }
         )
 
         if (settings.mode == BrushMode.PAINT) {
@@ -411,19 +515,15 @@ fun BrushQuickBar(
                 label = { Text("Pipet") }
             )
         } else {
-            FilterChip(
-                selected = pickingCloneSource,
-                onClick = onTogglePickCloneSource,
-                leadingIcon = { Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = {
-                    Text(
-                        when {
-                            pickingCloneSource -> "Ketuk kanvas..."
-                            cloneSource != null -> "Sumber (${cloneSource.first.roundToInt()},${cloneSource.second.roundToInt()})"
-                            else -> "Pilih sumber"
-                        }
-                    )
-                }
+            InkoraToggleChip(
+                label = when {
+                    pickingCloneSource -> "Ketuk kanvas..."
+                    cloneSource != null -> "Sumber (${cloneSource.first.roundToInt()},${cloneSource.second.roundToInt()})"
+                    else -> "Pilih sumber"
+                },
+                checked = pickingCloneSource,
+                icon = Icons.Default.MyLocation,
+                onClick = onTogglePickCloneSource
             )
         }
 

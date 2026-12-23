@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -130,6 +131,7 @@ private enum class DragMode {
  */
 @Composable
 fun EditorCanvas(
+    pageId: String,
     baseBitmap: Bitmap,
     bitmapRevision: Int,
     maskOverlay: Bitmap?,
@@ -148,8 +150,10 @@ fun EditorCanvas(
     multiRegions: List<QueuedRegion> = emptyList(),
     multiSettings: MultiSettings = MultiSettings(),
     previewMode: Boolean = false,
+    resetZoomSignal: Int = 0,
     textRenderer: TextRenderer,
     onSelectLayer: (String?) -> Unit,
+    onOpenLayerProperties: (String) -> Unit = {},
     onCleanTap: (Double, Double) -> Unit,
     onAddTextTap: (Double, Double) -> Unit,
     onRepairStrokeFinished: (List<Pair<Float, Float>>) -> Unit = {},
@@ -176,11 +180,20 @@ fun EditorCanvas(
         }
     }
 
+    val imgW = baseBitmap.width
+    val imgH = baseBitmap.height
+
     var viewportW by remember { mutableFloatStateOf(0f) }
     var viewportH by remember { mutableFloatStateOf(0f) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var panX by remember { mutableFloatStateOf(0f) }
     var panY by remember { mutableFloatStateOf(0f) }
+
+    // Kunci fit-to-screen: hanya dijalankan saat pageId berubah, dimensi gambar berubah, atau reset manual
+    var lastFittedPageId by remember { mutableStateOf<String?>(null) }
+    var lastFittedW by remember { mutableIntStateOf(0) }
+    var lastFittedH by remember { mutableIntStateOf(0) }
+    var lastResetSignal by remember { mutableIntStateOf(resetZoomSignal) }
 
     // Pratinjau sapuan / kotak / clone crosshair / pipet loupe in-flight (dibatalkan bersih saat 2 jari)
     var liveStrokePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
@@ -189,20 +202,30 @@ fun EditorCanvas(
     var activeLoupeSample by remember { mutableStateOf<LoupeSample?>(null) }
     var activeLoupeScreenPos by remember { mutableStateOf(Offset.Zero) }
 
-    // Fit otomatis ketika gambar berganti atau ukuran viewport pertama kali diketahui
-    LaunchedEffect(baseBitmap, viewportW, viewportH) {
-        if (viewportW > 0f && viewportH > 0f) {
+    val hasViewport = viewportW > 0f && viewportH > 0f
+    LaunchedEffect(pageId, imgW, imgH, resetZoomSignal, hasViewport) {
+        if (!hasViewport || imgW <= 0 || imgH <= 0) return@LaunchedEffect
+        val shouldFit = lastFittedPageId != pageId ||
+            lastFittedW != imgW ||
+            lastFittedH != imgH ||
+            lastResetSignal != resetZoomSignal
+        if (shouldFit) {
             val fit = min(
-                (viewportW - 32f) / baseBitmap.width.toFloat(),
-                (viewportH - 32f) / baseBitmap.height.toFloat()
+                (viewportW - 32f) / imgW.toFloat(),
+                (viewportH - 32f) / imgH.toFloat()
             ).coerceIn(0.15f, 4f)
             zoom = fit
-            panX = (viewportW - baseBitmap.width * fit) / 2f
-            panY = (viewportH - baseBitmap.height * fit) / 2f
+            panX = (viewportW - imgW * fit) / 2f
+            panY = (viewportH - imgH * fit) / 2f
+            lastFittedPageId = pageId
+            lastFittedW = imgW
+            lastFittedH = imgH
+            lastResetSignal = resetZoomSignal
         }
     }
 
     val touchSlop = LocalViewConfiguration.current.touchSlop
+    val latestBitmap by rememberUpdatedState(baseBitmap)
     val latestLayers by rememberUpdatedState(layers)
     val latestRendered by rememberUpdatedState(renderedLayers)
     val latestSelectedId by rememberUpdatedState(selectedLayerId)
@@ -216,6 +239,7 @@ fun EditorCanvas(
     val latestPreviewMode by rememberUpdatedState(previewMode)
 
     val latestOnSelect by rememberUpdatedState(onSelectLayer)
+    val latestOnOpenProperties by rememberUpdatedState(onOpenLayerProperties)
     val latestOnClean by rememberUpdatedState(onCleanTap)
     val latestOnAddText by rememberUpdatedState(onAddTextTap)
     val latestOnRepairStroke by rememberUpdatedState(onRepairStrokeFinished)
@@ -244,10 +268,22 @@ fun EditorCanvas(
             .fillMaxSize()
             .background(InkoraStage)
             .onSizeChanged { size ->
-                viewportW = size.width.toFloat()
-                viewportH = size.height.toFloat()
+                val newW = size.width.toFloat()
+                val newH = size.height.toFloat()
+                // Jika halaman sudah ter-fit dan tinggi/lebar viewport bergeser sedikit (mis. quick bar muncul/hilang),
+                // pertahankan posisi titik tengah gambar di layar tanpa mengubah zoom.
+                if (viewportW > 0f && viewportH > 0f &&
+                    lastFittedPageId == pageId &&
+                    lastFittedW == imgW &&
+                    lastFittedH == imgH
+                ) {
+                    panX += (newW - viewportW) / 2f
+                    panY += (newH - viewportH) / 2f
+                }
+                viewportW = newW
+                viewportH = newH
             }
-            .pointerInput(baseBitmap) {
+            .pointerInput(pageId, imgW, imgH) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     val startScreen = firstDown.position
@@ -258,6 +294,7 @@ fun EditorCanvas(
                     var dragMode = DragMode.NONE
                     var quadCornerIdx = -1
                     var dragStartLayer: TextLayer? = null
+                    var tappedAlreadySelectedId: String? = null
                     var dragStartQuad: DoubleArray? = null
                     var dragBoxW = 1.0
                     var dragBoxH = 1.0
@@ -274,7 +311,7 @@ fun EditorCanvas(
                     if (toolNow == EditorTool.EYEDROPPER && inImageStart) {
                         activeLoupeScreenPos = startScreen
                         activeLoupeSample = LoupeSampler.sampleBitmap11x11(
-                            baseBitmap,
+                            latestBitmap,
                             floor(startImg.x).toInt(),
                             floor(startImg.y).toInt()
                         )
@@ -364,6 +401,8 @@ fun EditorCanvas(
                                 dragStartLayer = hit
                                 if (hit.id != latestSelectedId) {
                                     latestOnSelect(hit.id)
+                                } else {
+                                    tappedAlreadySelectedId = hit.id
                                 }
                             }
                         }
@@ -413,9 +452,9 @@ fun EditorCanvas(
                         when (toolNow) {
                             EditorTool.EYEDROPPER -> {
                                 activeLoupeScreenPos = curScreen
-                                if (curImg.x >= 0f && curImg.y >= 0f && curImg.x < baseBitmap.width && curImg.y < baseBitmap.height) {
+                                if (curImg.x >= 0f && curImg.y >= 0f && curImg.x < imgW && curImg.y < imgH) {
                                     activeLoupeSample = LoupeSampler.sampleBitmap11x11(
-                                        baseBitmap,
+                                        latestBitmap,
                                         floor(curImg.x).toInt(),
                                         floor(curImg.y).toInt()
                                     )
@@ -589,7 +628,9 @@ fun EditorCanvas(
                             EditorTool.CLEAN -> if (!movedBeyondSlop && inImageStart) latestOnClean(ix, iy)
                             EditorTool.TEXT -> if (!movedBeyondSlop && inImageStart) latestOnAddText(ix, iy)
                             EditorTool.SELECT -> {
-                                if (!movedBeyondSlop && dragStartLayer == null) {
+                                if (!movedBeyondSlop && tappedAlreadySelectedId != null && dragMode == DragMode.MOVE_LAYER) {
+                                    latestOnOpenProperties(tappedAlreadySelectedId)
+                                } else if (!movedBeyondSlop && dragStartLayer == null) {
                                     latestOnSelect(null)
                                 } else if (dragMode == DragMode.RESIZE_WIDTH && dragStartLayer != null) {
                                     latestOnReflow(dragStartLayer.id)

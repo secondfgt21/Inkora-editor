@@ -73,6 +73,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -91,6 +92,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -344,7 +346,6 @@ fun EditorScreen(
         pendingRepairBox = null
         cloneSource = null
         pickingCloneSource = false
-        autoInkPickMode = false
 
         currentPageRec = rec
         pageCount = pageManager.pageCount
@@ -361,9 +362,18 @@ fun EditorScreen(
         pagesVersion++
     }
 
-    fun applyLayerEdit(updated: TextLayer, coalesceKey: String? = null) {
+    fun applyLayerEdit(
+        updated: TextLayer,
+        coalesceKey: String? = null,
+        autoRefitIfBound: Boolean = false
+    ) {
+        val resolved = if (autoRefitIfBound && updated.bubble != null) {
+            TypesetEngine.autoRefitIfBound(updated, measurer)
+        } else {
+            updated
+        }
         val before = layers
-        val next = before.map { if (it.id == updated.id) updated else it }
+        val next = before.map { if (it.id == resolved.id) resolved else it }
         activeUndoManager.recordLayerChange(before, selectedLayerId, next, selectedLayerId, coalesceKey)
         layers = next
         undoVersion++
@@ -781,7 +791,6 @@ fun EditorScreen(
                             val b = out.info.inkBounds ?: roi
                             val box = HarvestBox(b.x.toDouble(), b.y.toDouble(), (b.x + b.w).toDouble(), (b.y + b.h).toDouble())
                             pendingRepairBox = pendingRepairBox?.merge(box) ?: box
-                            autoInkPickMode = false
                             maskRevision++
                             showToast("Auto Ink: ${out.info.inkPixels} px ditandai. Tekan Terapkan.")
                         }
@@ -1357,7 +1366,30 @@ fun EditorScreen(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(hostState = snackbarHostState) { data ->
+                val msg = data.visuals.message
+                val isError = msg.startsWith("Gagal", ignoreCase = true) ||
+                    msg.contains("error", ignoreCase = true) ||
+                    msg.contains("tidak valid", ignoreCase = true) ||
+                    msg.contains("melebihi batas", ignoreCase = true)
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(10.dp),
+                    containerColor = InkoraInk,
+                    contentColor = Color.White,
+                    actionColor = Color(0xFF7CA0FF),
+                    dismissActionContentColor = Color(0xFFCBD5E1),
+                    modifier = if (isError) {
+                        Modifier
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .border(1.5.dp, Color(0xFFFF6B81), RoundedCornerShape(10.dp))
+                    } else {
+                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    }
+                )
+            }
+        },
         topBar = {
             if (!isFullscreenPreview) {
             Surface(tonalElevation = 2.dp, shadowElevation = 2.dp, color = Color.White) {
@@ -1493,25 +1525,23 @@ fun EditorScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(InkoraShade)
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                FilterChip(
-                                    selected = cleanMode == BubbleCleanMode.STANDARD,
-                                    onClick = { cleanMode = BubbleCleanMode.STANDARD },
-                                    label = { Text("Standar") }
+                                InkoraSegmentedControl(
+                                    options = listOf(
+                                        SegmentedOption(BubbleCleanMode.STANDARD, "Standar"),
+                                        SegmentedOption(BubbleCleanMode.SMART_REPAIR, "Smart Repair")
+                                    ),
+                                    selected = cleanMode,
+                                    onSelect = { cleanMode = it }
                                 )
-                                FilterChip(
-                                    selected = cleanMode == BubbleCleanMode.SMART_REPAIR,
-                                    onClick = { cleanMode = BubbleCleanMode.SMART_REPAIR },
-                                    label = { Text("Smart Repair") }
-                                )
-                                Spacer(Modifier.weight(1f))
-                                FilterChip(
-                                    selected = cleanOnInsert,
-                                    onClick = { cleanOnInsert = !cleanOnInsert },
-                                    label = { Text("Timpa teks") }
+                                InkoraToggleChip(
+                                    label = "Timpa teks",
+                                    checked = cleanOnInsert,
+                                    onClick = { cleanOnInsert = !cleanOnInsert }
                                 )
                             }
                         }
@@ -1599,68 +1629,92 @@ fun EditorScreen(
         },
         bottomBar = {
             if (!isFullscreenPreview) {
-            // Bottom bar scrollable horizontal agar 8 alat/menu tetap lapang & responsif di layar HP
+            // Bottom bar scrollable horizontal dengan gradien tepi halus agar tidak terasa terpotong di layar HP sempit
+            val bottomScrollState = rememberScrollState()
             Surface(tonalElevation = 3.dp, shadowElevation = 6.dp, color = Color.White) {
-                Row(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    BottomToolTab(
-                        label = "Bersih",
-                        icon = Icons.Default.AutoFixHigh,
-                        selected = activeTool == EditorTool.CLEAN,
-                        onClick = { activeTool = EditorTool.CLEAN }
-                    )
-                    BottomToolTab(
-                        label = "Pulihkan",
-                        icon = Icons.Default.Healing,
-                        selected = activeTool == EditorTool.REPAIR,
-                        onClick = { activeTool = EditorTool.REPAIR }
-                    )
-                    BottomToolTab(
-                        label = "Kuas",
-                        icon = Icons.Default.Brush,
-                        selected = activeTool == EditorTool.BRUSH,
-                        onClick = { activeTool = EditorTool.BRUSH }
-                    )
-                    BottomToolTab(
-                        label = if (multiQueue.isNotEmpty()) "Multi (${multiQueue.size})" else "Multi",
-                        icon = Icons.Default.GridView,
-                        selected = activeTool == EditorTool.MULTI,
-                        onClick = { activeTool = EditorTool.MULTI }
-                    )
-                    BottomToolTab(
-                        label = "Teks",
-                        icon = Icons.Default.TextFields,
-                        selected = activeTool == EditorTool.TEXT,
-                        onClick = { activeTool = EditorTool.TEXT }
-                    )
-                    BottomToolTab(
-                        label = "Properti",
-                        icon = Icons.Default.Tune,
-                        selected = showPropertiesSheet,
-                        onClick = {
-                            if (selectedLayer != null) showPropertiesSheet = true
-                            else showToast("Pilih atau tambah layer teks terlebih dahulu.")
-                        }
-                    )
-                    BottomToolTab(
-                        label = if (scriptQueue.remainingCount > 0) "Naskah (${scriptQueue.remainingCount})" else "Naskah",
-                        icon = Icons.Default.Description,
-                        selected = showScriptSheet,
-                        onClick = { showScriptSheet = true }
-                    )
-                    BottomToolTab(
-                        label = "Gaya",
-                        icon = Icons.Default.Style,
-                        selected = showStylesSheet,
-                        onClick = { showStylesSheet = true }
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(bottomScrollState)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BottomToolTab(
+                            label = "Bersih",
+                            icon = Icons.Default.AutoFixHigh,
+                            selected = activeTool == EditorTool.CLEAN,
+                            onClick = { activeTool = EditorTool.CLEAN }
+                        )
+                        BottomToolTab(
+                            label = "Pulihkan",
+                            icon = Icons.Default.Healing,
+                            selected = activeTool == EditorTool.REPAIR,
+                            onClick = { activeTool = EditorTool.REPAIR }
+                        )
+                        BottomToolTab(
+                            label = "Kuas",
+                            icon = Icons.Default.Brush,
+                            selected = activeTool == EditorTool.BRUSH,
+                            onClick = { activeTool = EditorTool.BRUSH }
+                        )
+                        BottomToolTab(
+                            label = if (multiQueue.isNotEmpty()) "Multi (${multiQueue.size})" else "Multi",
+                            icon = Icons.Default.GridView,
+                            selected = activeTool == EditorTool.MULTI,
+                            onClick = { activeTool = EditorTool.MULTI }
+                        )
+                        BottomToolTab(
+                            label = "Teks",
+                            icon = Icons.Default.TextFields,
+                            selected = activeTool == EditorTool.TEXT,
+                            onClick = { activeTool = EditorTool.TEXT }
+                        )
+                        BottomToolTab(
+                            label = "Properti",
+                            icon = Icons.Default.Tune,
+                            selected = showPropertiesSheet,
+                            onClick = {
+                                if (selectedLayer != null) showPropertiesSheet = true
+                                else showToast("Pilih atau tambah layer teks terlebih dahulu.")
+                            }
+                        )
+                        BottomToolTab(
+                            label = if (scriptQueue.remainingCount > 0) "Naskah (${scriptQueue.remainingCount})" else "Naskah",
+                            icon = Icons.Default.Description,
+                            selected = showScriptSheet,
+                            onClick = { showScriptSheet = true }
+                        )
+                        BottomToolTab(
+                            label = "Gaya",
+                            icon = Icons.Default.Style,
+                            selected = showStylesSheet,
+                            onClick = { showStylesSheet = true }
+                        )
+                    }
+                    if (bottomScrollState.canScrollBackward) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .width(20.dp)
+                                .height(54.dp)
+                                .background(Brush.horizontalGradient(listOf(Color.White, Color.Transparent)))
+                        )
+                    }
+                    if (bottomScrollState.canScrollForward) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(20.dp)
+                                .height(54.dp)
+                                .background(Brush.horizontalGradient(listOf(Color.Transparent, Color.White)))
+                        )
+                    }
                 }
             }
             }
@@ -1672,6 +1726,7 @@ fun EditorScreen(
                 .padding(innerPadding)
         ) {
             EditorCanvas(
+                pageId = currentPageRec.id,
                 baseBitmap = baseBitmap,
                 bitmapRevision = bitmapRevision,
                 maskOverlay = maskBitmap,
@@ -1694,6 +1749,11 @@ fun EditorScreen(
                 onSelectLayer = { id ->
                     selectedLayerId = id
                     if (id != null) activeTool = EditorTool.SELECT
+                },
+                onOpenLayerProperties = { id ->
+                    selectedLayerId = id
+                    activeTool = EditorTool.SELECT
+                    showPropertiesSheet = true
                 },
                 onCleanTap = ::handleCleanTap,
                 onAddTextTap = { ix, iy ->
@@ -2181,7 +2241,7 @@ fun EditorScreen(
             TextPropertiesSheetContent(
                 layer = selectedLayer,
                 fonts = availableFonts,
-                onUpdate = { next, key -> applyLayerEdit(next, key) },
+                onUpdate = { next, key, autoRefit -> applyLayerEdit(next, key, autoRefitIfBound = autoRefit) },
                 onReflow = { target ->
                     applyLayerEdit(TypesetEngine.reflow(target.copy(rows = null), measurer))
                 },
@@ -2237,23 +2297,31 @@ private fun BottomToolTab(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) InkoraTint else Color.Transparent)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = 6.dp, vertical = 4.dp)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (selected) InkoraBlue else InkoraMuted,
-            modifier = Modifier.size(20.dp)
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(if (selected) Color(0xFFE0E8FF) else Color.Transparent)
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) InkoraBlue else Color(0xFF475569),
+                modifier = Modifier.size(20.dp)
+            )
+        }
         Spacer(Modifier.height(2.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) InkoraBlue else InkoraInk
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) InkoraBlue else Color(0xFF475569),
+            maxLines = 1
         )
     }
 }
@@ -2263,7 +2331,7 @@ private fun BottomToolTab(
 private fun TextPropertiesSheetContent(
     layer: TextLayer,
     fonts: List<String>,
-    onUpdate: (TextLayer, coalesceKey: String?) -> Unit,
+    onUpdate: (TextLayer, coalesceKey: String?, autoRefit: Boolean) -> Unit,
     onReflow: (TextLayer) -> Unit,
     onOpenColorPicker: (ColorTarget) -> Unit,
     onImportFont: () -> Unit,
@@ -2290,7 +2358,7 @@ private fun TextPropertiesSheetContent(
 
         OutlinedTextField(
             value = layer.text,
-            onValueChange = { txt -> onUpdate(layer.copy(text = txt, rows = null), "text_${layer.id}") },
+            onValueChange = { txt -> onUpdate(layer.copy(text = txt, rows = null), "text_${layer.id}", true) },
             label = { Text("Isi dialog") },
             minLines = 2,
             maxLines = 4,
@@ -2321,7 +2389,7 @@ private fun TextPropertiesSheetContent(
         Text("Ukuran: ${layer.size} px", style = MaterialTheme.typography.bodySmall)
         Slider(
             value = layer.size.toFloat(),
-            onValueChange = { onUpdate(layer.copy(size = it.roundToInt(), rows = null), "size_${layer.id}") },
+            onValueChange = { onUpdate(layer.copy(size = it.roundToInt(), rows = null), "size_${layer.id}", false) },
             valueRange = 8f..120f
         )
 
@@ -2332,17 +2400,17 @@ private fun TextPropertiesSheetContent(
         ) {
             FilterChip(
                 selected = layer.bold,
-                onClick = { onUpdate(layer.copy(bold = !layer.bold, rows = null), null) },
+                onClick = { onUpdate(layer.copy(bold = !layer.bold, rows = null), null, true) },
                 label = { Icon(Icons.Default.FormatBold, contentDescription = "Tebal", modifier = Modifier.size(18.dp)) }
             )
             FilterChip(
                 selected = layer.italic,
-                onClick = { onUpdate(layer.copy(italic = !layer.italic, rows = null), null) },
+                onClick = { onUpdate(layer.copy(italic = !layer.italic, rows = null), null, true) },
                 label = { Icon(Icons.Default.FormatItalic, contentDescription = "Miring", modifier = Modifier.size(18.dp)) }
             )
             FilterChip(
                 selected = layer.underline,
-                onClick = { onUpdate(layer.copy(underline = !layer.underline), null) },
+                onClick = { onUpdate(layer.copy(underline = !layer.underline), null, false) },
                 label = { Icon(Icons.Default.FormatUnderlined, contentDescription = "Garis bawah", modifier = Modifier.size(18.dp)) }
             )
             Spacer(Modifier.weight(1f))
@@ -2353,7 +2421,7 @@ private fun TextPropertiesSheetContent(
             ).forEach { (mode, icon) ->
                 FilterChip(
                     selected = layer.align == mode,
-                    onClick = { onUpdate(layer.copy(align = mode), null) },
+                    onClick = { onUpdate(layer.copy(align = mode), null, false) },
                     label = { Icon(icon, contentDescription = mode.labelId, modifier = Modifier.size(18.dp)) }
                 )
             }
@@ -2365,17 +2433,17 @@ private fun TextPropertiesSheetContent(
         )
         Slider(
             value = layer.leading.toFloat(),
-            onValueChange = { onUpdate(layer.copy(leading = it.roundToInt()), "lead_${layer.id}") },
+            onValueChange = { onUpdate(layer.copy(leading = it.roundToInt(), rows = null), "lead_${layer.id}", true) },
             valueRange = 80f..180f
         )
         Slider(
             value = layer.tracking.toFloat(),
-            onValueChange = { onUpdate(layer.copy(tracking = it.roundToInt(), rows = null), "track_${layer.id}") },
+            onValueChange = { onUpdate(layer.copy(tracking = it.roundToInt(), rows = null), "track_${layer.id}", true) },
             valueRange = -10f..40f
         )
         Slider(
             value = layer.opacity.toFloat(),
-            onValueChange = { onUpdate(layer.copy(opacity = it.roundToInt()), "opac_${layer.id}") },
+            onValueChange = { onUpdate(layer.copy(opacity = it.roundToInt()), "opac_${layer.id}", false) },
             valueRange = 10f..100f
         )
 
@@ -2415,7 +2483,7 @@ private fun TextPropertiesSheetContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Gradasi", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.width(6.dp))
-                Switch(checked = layer.gradient, onCheckedChange = { onUpdate(layer.copy(gradient = it), null) })
+                Switch(checked = layer.gradient, onCheckedChange = { onUpdate(layer.copy(gradient = it), null, false) })
             }
             if (layer.gradient) {
                 ColorChipButton("Akhir", layer.gradientToArgb) { onOpenColorPicker(ColorTarget.FILL_GRADIENT) }
@@ -2426,14 +2494,14 @@ private fun TextPropertiesSheetContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Stroke", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.width(6.dp))
-                Switch(checked = layer.stroke, onCheckedChange = { onUpdate(layer.copy(stroke = it), null) })
+                Switch(checked = layer.stroke, onCheckedChange = { onUpdate(layer.copy(stroke = it), null, false) })
             }
             if (layer.stroke) {
                 ColorChipButton("Tepi", layer.strokeColorArgb) { onOpenColorPicker(ColorTarget.STROKE) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Gradasi", style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.width(4.dp))
-                    Switch(checked = layer.strokeGradient, onCheckedChange = { onUpdate(layer.copy(strokeGradient = it), null) })
+                    Switch(checked = layer.strokeGradient, onCheckedChange = { onUpdate(layer.copy(strokeGradient = it), null, false) })
                 }
                 if (layer.strokeGradient) {
                     ColorChipButton("Akhir", layer.strokeGradientToArgb) { onOpenColorPicker(ColorTarget.STROKE_GRADIENT) }
@@ -2444,7 +2512,7 @@ private fun TextPropertiesSheetContent(
             Text("Tebal stroke: ${layer.strokeSize} px", style = MaterialTheme.typography.bodySmall)
             Slider(
                 value = layer.strokeSize.toFloat(),
-                onValueChange = { onUpdate(layer.copy(strokeSize = it.roundToInt()), "stroke_${layer.id}") },
+                onValueChange = { onUpdate(layer.copy(strokeSize = it.roundToInt()), "stroke_${layer.id}", false) },
                 valueRange = 1f..20f
             )
         }
@@ -2453,7 +2521,7 @@ private fun TextPropertiesSheetContent(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Bayangan", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.width(6.dp))
-                Switch(checked = layer.shadow, onCheckedChange = { onUpdate(layer.copy(shadow = it), null) })
+                Switch(checked = layer.shadow, onCheckedChange = { onUpdate(layer.copy(shadow = it), null, false) })
             }
             if (layer.shadow) {
                 ColorChipButton("Warna", layer.shadowColorArgb) { onOpenColorPicker(ColorTarget.SHADOW) }
@@ -2467,7 +2535,7 @@ private fun TextPropertiesSheetContent(
             WarpKind.entries.forEach { kind ->
                 FilterChip(
                     selected = layer.warp == kind,
-                    onClick = { onUpdate(layer.copy(warp = kind), null) },
+                    onClick = { onUpdate(layer.copy(warp = kind), null, true) },
                     label = { Text(warpLabelIndonesian(kind)) }
                 )
             }
@@ -2476,7 +2544,7 @@ private fun TextPropertiesSheetContent(
             Text("Lengkungan: ${layer.bend}%", style = MaterialTheme.typography.bodySmall)
             Slider(
                 value = layer.bend.toFloat(),
-                onValueChange = { onUpdate(layer.copy(bend = it.roundToInt()), "bend_${layer.id}") },
+                onValueChange = { onUpdate(layer.copy(bend = it.roundToInt()), "bend_${layer.id}", true) },
                 valueRange = -100f..100f
             )
         }
@@ -2495,7 +2563,7 @@ private fun TextPropertiesSheetContent(
             Switch(
                 checked = layer.quad != null,
                 onCheckedChange = { on ->
-                    onUpdate(layer.copy(quad = if (on) TextLayer.defaultQuad() else null), null)
+                    onUpdate(layer.copy(quad = if (on) TextLayer.defaultQuad() else null), null, false)
                 }
             )
         }
@@ -2503,24 +2571,24 @@ private fun TextPropertiesSheetContent(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AssistChip(
                     onClick = {
-                        onUpdate(layer.copy(quad = doubleArrayOf(-0.5, -0.27, 0.5, -0.65, 0.5, 0.65, -0.5, 0.27)), null)
+                        onUpdate(layer.copy(quad = doubleArrayOf(-0.5, -0.27, 0.5, -0.65, 0.5, 0.65, -0.5, 0.27)), null, false)
                     },
                     label = { Text("Kiri") }
                 )
                 AssistChip(
                     onClick = {
-                        onUpdate(layer.copy(quad = doubleArrayOf(-0.32, -0.58, 0.32, -0.58, 0.6, 0.58, -0.6, 0.58)), null)
+                        onUpdate(layer.copy(quad = doubleArrayOf(-0.32, -0.58, 0.32, -0.58, 0.6, 0.58, -0.6, 0.58)), null, false)
                     },
                     label = { Text("Atas") }
                 )
                 AssistChip(
                     onClick = {
-                        onUpdate(layer.copy(quad = doubleArrayOf(-0.5, -0.65, 0.5, -0.27, 0.5, 0.27, -0.5, 0.65)), null)
+                        onUpdate(layer.copy(quad = doubleArrayOf(-0.5, -0.65, 0.5, -0.27, 0.5, 0.27, -0.5, 0.65)), null, false)
                     },
                     label = { Text("Kanan") }
                 )
                 AssistChip(
-                    onClick = { onUpdate(layer.copy(quad = TextLayer.defaultQuad()), null) },
+                    onClick = { onUpdate(layer.copy(quad = TextLayer.defaultQuad()), null, false) },
                     label = { Text("Reset") }
                 )
             }

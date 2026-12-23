@@ -39,7 +39,10 @@ private val InkoraLightColorScheme = lightColorScheme(
     outline = InkoraBorder,
     outlineVariant = InkoraField,
     error = InkoraDanger,
-    onError = Color.White
+    onError = Color.White,
+    inverseSurface = InkoraInk,
+    inverseOnSurface = Color.White,
+    inversePrimary = Color(0xFF7CA0FF)
 )
 
 @Composable
