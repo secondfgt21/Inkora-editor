@@ -65,7 +65,8 @@ fun ColorPickerSheet(
     title: String,
     initialArgb: Int,
     onDismiss: () -> Unit,
-    onColorSelected: (Int) -> Unit
+    onColorSelected: (Int) -> Unit,
+    onPickEyedropper: (() -> Unit)? = null
 ) {
     val initialHsv = remember(initialArgb) {
         FloatArray(3).also { AndroidColor.colorToHSV(initialArgb, it) }
@@ -100,7 +101,20 @@ fun ColorPickerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onPickEyedropper != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onPickEyedropper()
+                            }
+                        ) {
+                            Text("Pipet")
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(28.dp)
@@ -108,7 +122,6 @@ fun ColorPickerSheet(
                             .background(Color(currentArgb))
                             .border(1.dp, InkoraBorder, CircleShape)
                     )
-                    Spacer(Modifier.width(8.dp))
                     Text(argbToHex(currentArgb), style = MaterialTheme.typography.bodySmall)
                 }
             }

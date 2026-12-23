@@ -37,8 +37,40 @@ enum class TextAlignMode(val labelId: String) {
 enum class EditorTool(val labelId: String) {
     SELECT("Pilih"),
     CLEAN("Bersih"),
-    TEXT("Teks")
+    REPAIR("Pulihkan"),
+    BRUSH("Kuas"),
+    TEXT("Teks"),
+    EYEDROPPER("Pipet")
 }
+
+enum class RepairSelectionShape(val labelId: String) {
+    BRUSH("Kuas"),
+    RECT("Kotak")
+}
+
+data class RepairSettings(
+    val shape: RepairSelectionShape = RepairSelectionShape.BRUSH,
+    val brushSize: Int = 36,
+    val combineStrokes: Boolean = true,
+    val mode: id.impura.inkora.nativebridge.RepairTargetMode = id.impura.inkora.nativebridge.RepairTargetMode.ALL,
+    val method: id.impura.inkora.nativebridge.RepairMethod = id.impura.inkora.nativebridge.RepairMethod.AUTO,
+    val threshold: Float = 42f,
+    val seal: Int = 5,
+    val spread: Int = 0
+)
+
+enum class BrushMode(val labelId: String) {
+    PAINT("Cat"),
+    CLONE("Kloning")
+}
+
+data class BrushSettings(
+    val mode: BrushMode = BrushMode.PAINT,
+    val colorArgb: Int = 0xFFFFFFFF.toInt(),
+    val size: Int = 28,
+    val opacity: Int = 100,
+    val softness: Int = 20
+)
 
 /**
  * Metadata area balon yang terikat pada sebuah [TextLayer] (koordinat gambar asli).
