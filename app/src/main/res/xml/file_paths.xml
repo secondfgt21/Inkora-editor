@@ -3,4 +3,7 @@
     <cache-path
         name="inkora_share"
         path="inkora_share/" />
+    <cache-path
+        name="inkora_update"
+        path="inkora_update/" />
 </paths>

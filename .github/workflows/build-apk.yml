@@ -158,13 +158,47 @@ jobs:
             echo "GitHub Secrets keystore belum diatur; menggunakan persistent fallback keystore."
           fi
 
+      - name: Compute auto-increment versionCode & versionName
+        run: |
+          VERSION_CODE=$((10 + GITHUB_RUN_NUMBER))
+          VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          echo "INKORA_VERSION_CODE=${VERSION_CODE}" >> "$GITHUB_ENV"
+          echo "INKORA_VERSION_NAME=${VERSION_NAME}" >> "$GITHUB_ENV"
+          echo "Build version: ${VERSION_NAME} (versionCode=${VERSION_CODE})"
+
       - name: Run Kotlin JUnit tests & assemble Debug + Release APKs
         run: |
           chmod +x ./gradlew
-          ./gradlew testDebugUnitTest assembleDebug assembleRelease --stacktrace
+          ./gradlew testDebugUnitTest assembleDebug assembleRelease \
+            -PINKORA_VERSION_CODE="${INKORA_VERSION_CODE}" \
+            -PINKORA_VERSION_NAME="${INKORA_VERSION_NAME}" \
+            --stacktrace
           mkdir -p dist
           cp app/build/outputs/apk/release/app-release.apk dist/Inkora-Mobile-arm64-v8a-release.apk
           cp app/build/outputs/apk/debug/app-debug.apk dist/Inkora-Mobile-arm64-v8a-debug.apk
+
+          RELEASE_APK="dist/Inkora-Mobile-arm64-v8a-release.apk"
+          APK_SIZE=$(stat -c%s "$RELEASE_APK")
+          APK_SHA256=$(sha256sum "$RELEASE_APK" | awk '{print $1}')
+          COMMIT_NOTES=$(git log -1 --pretty=%s)
+          UPDATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          python3 - "$INKORA_VERSION_CODE" "$INKORA_VERSION_NAME" "$APK_SIZE" "$APK_SHA256" "$COMMIT_NOTES" "$UPDATED_AT" <<'PY'
+          import json, sys
+          code, name, size, sha, notes, updated = sys.argv[1:7]
+          payload = {
+              "versionCode": int(code),
+              "versionName": name,
+              "apkUrl": "https://github.com/secondfgt21/Inkora-editor/releases/download/latest-build/Inkora-Mobile-arm64-v8a-release.apk",
+              "apkSize": int(size),
+              "sha256": sha.lower(),
+              "notes": notes,
+              "updatedAt": updated,
+          }
+          with open("dist/version.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, indent=2, ensure_ascii=False)
+          print(json.dumps(payload, indent=2, ensure_ascii=False))
+          PY
           ls -lh dist/
 
       - name: Clean temporary keystore file
@@ -175,11 +209,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: inkora-mobile-apk-${{ github.sha }}
-          path: dist/*.apk
+          path: |
+            dist/*.apk
+            dist/version.json
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish raw .apk directly to GitHub Releases
+      - name: Publish raw .apk & version.json directly to GitHub Releases
         if: >-
           startsWith(github.ref, 'refs/tags/v') ||
           (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
@@ -194,17 +230,17 @@ jobs:
             PRERELEASE_FLAG=""
           else
             TAG_NAME="latest-build"
-            TITLE="Inkora Mobile — Latest Build (${SHORT_SHA})"
+            TITLE="Inkora Mobile v${INKORA_VERSION_NAME} (${SHORT_SHA})"
             PRERELEASE_FLAG="--prerelease"
           fi
 
           NOTES=$(cat <<EOF
-          Build otomatis **Inkora Mobile** (\`arm64-v8a\`, Android 8.0 / API 26+).
+          Build otomatis **Inkora Mobile** \`v${INKORA_VERSION_NAME}\` (\`versionCode ${INKORA_VERSION_CODE}\`, \`arm64-v8a\`, Android 8.0 / API 26+).
           - Commit: \`${GITHUB_SHA}\`
           - Signing: \`${SIGNING_MODE}\`
           - 16 KB Page Alignment: Terverifikasi (\`PT_LOAD >= 0x4000\`)
 
-          Unduh langsung **\`Inkora-Mobile-arm64-v8a-release.apk\`** di bawah ini untuk menginstal di HP Android tanpa perlu mengekstrak ZIP.
+          Unduh langsung **\`Inkora-Mobile-arm64-v8a-release.apk\`** di bawah ini untuk menginstal di HP Android tanpa perlu mengekstrak ZIP, atau gunakan fitur **Cek Update** langsung di dalam aplikasi.
           EOF
           )
 
@@ -214,9 +250,9 @@ jobs:
               git push origin "refs/tags/${TAG_NAME}" --force
             fi
             gh release edit "$TAG_NAME" --title "$TITLE" --notes "$NOTES"
-            gh release upload "$TAG_NAME" dist/*.apk --clobber
+            gh release upload "$TAG_NAME" dist/*.apk dist/version.json --clobber
           else
-            gh release create "$TAG_NAME" dist/*.apk \
+            gh release create "$TAG_NAME" dist/*.apk dist/version.json \
               --target "$GITHUB_SHA" \
               --title "$TITLE" \
               --notes "$NOTES" \

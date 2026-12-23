@@ -104,13 +104,27 @@ data class SafeDecodeResult(
 object ExportManager {
 
     private const val SHARE_DIR = "inkora_share"
+    private const val UPDATE_KEEP_MS = 24L * 60L * 60L * 1000L
 
-    /** Bersihkan seluruh folder sementara di `cacheDir` saat aplikasi mulai (tidak menyentuh `filesDir`). */
-    fun cleanupOrphanCaches(cacheDir: File) {
+    /**
+     * Bersihkan seluruh folder sementara di `cacheDir` saat aplikasi mulai (tidak menyentuh `filesDir`).
+     * Berkas di `inkora_update/` yang usianya belum 24 jam dipertahankan agar APK yang sedang diunduh/dipasang tidak hilang.
+     */
+    fun cleanupOrphanCaches(cacheDir: File, nowMs: Long = System.currentTimeMillis()) {
         listOf("inkora_pages", "inkora_undo", SHARE_DIR, "inkora_project_tmp").forEach { sub ->
             runCatching {
                 val dir = File(cacheDir, sub)
                 if (dir.exists()) dir.deleteRecursively()
+            }
+        }
+        runCatching {
+            val updateDir = File(cacheDir, AppUpdater.UPDATE_CACHE_DIR)
+            if (updateDir.isDirectory) {
+                updateDir.listFiles()?.forEach { file ->
+                    if (nowMs - file.lastModified() > UPDATE_KEEP_MS) {
+                        file.deleteRecursively()
+                    }
+                }
             }
         }
     }

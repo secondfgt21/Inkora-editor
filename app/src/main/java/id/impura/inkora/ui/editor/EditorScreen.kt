@@ -96,8 +96,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import id.impura.inkora.BuildConfig
 import id.impura.inkora.editor.AndroidTextMeasurer
+import id.impura.inkora.editor.AppUpdater
 import id.impura.inkora.editor.ArchitectureContracts
+import id.impura.inkora.editor.RemoteVersionInfo
+import id.impura.inkora.editor.UpdateCheckResult
 import id.impura.inkora.editor.BatchProcessOutcome
 import id.impura.inkora.editor.BrushMode
 import id.impura.inkora.editor.BrushSettings
@@ -253,6 +257,16 @@ fun EditorScreen(
     var pendingConfirmAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingLegacyExport by remember { mutableStateOf<Pair<ExportMode, Int>?>(null) }
 
+    // State In-App Updater (GitHub Releases latest-build)
+    var availableUpdate by remember { mutableStateOf<RemoteVersionInfo?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+    var updateDownloadProgress by remember { mutableIntStateOf(0) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    var needsInstallPermission by remember { mutableStateOf(false) }
+    var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
+
     var showPropertiesSheet by remember { mutableStateOf(false) }
     var colorPickerTarget by remember { mutableStateOf<ColorTarget?>(null) }
     var availableFonts by remember { mutableStateOf(fontManager.availableFamilies()) }
@@ -267,6 +281,20 @@ fun EditorScreen(
         rustEngineVersion = when (val ver = engine.getEngineVersion()) {
             is EngineResult.Success -> ver.data
             is EngineResult.Failure -> "Offline (${ver.code})"
+        }
+    }
+
+    // Cek pembaruan otomatis sekali secara senyap saat aplikasi dibuka (diam bila offline/timeout/up-to-date).
+    LaunchedEffect(Unit) {
+        when (val result = AppUpdater.checkForUpdate(context, manual = false)) {
+            is UpdateCheckResult.Available -> {
+                updateError = null
+                downloadedApkFile = null
+                needsInstallPermission = false
+                updateDownloadProgress = 0
+                availableUpdate = result.info
+            }
+            else -> Unit
         }
     }
 
@@ -1810,6 +1838,7 @@ fun EditorScreen(
             pageCount = pageCount,
             hasUnsavedChanges = hasUnsavedChanges,
             rustEngineVersion = rustEngineVersion,
+            isCheckingUpdate = isCheckingUpdate,
             onTitleChange = { projectTitle = it },
             onSaveProject = {
                 val safeName = ExportAndDecodeSafety.sanitizeFileBase(projectTitle) + ".inkora"
@@ -1839,7 +1868,118 @@ fun EditorScreen(
                     }
                 }
             },
+            onCheckUpdate = {
+                if (!isCheckingUpdate) {
+                    isCheckingUpdate = true
+                    scope.launch {
+                        try {
+                            when (val result = AppUpdater.checkForUpdate(context, manual = true)) {
+                                is UpdateCheckResult.Available -> {
+                                    showProjectSheet = false
+                                    updateError = null
+                                    downloadedApkFile = null
+                                    needsInstallPermission = false
+                                    updateDownloadProgress = 0
+                                    availableUpdate = result.info
+                                }
+                                is UpdateCheckResult.UpToDate, is UpdateCheckResult.Skipped -> {
+                                    showToast("Sudah versi terbaru (v${BuildConfig.VERSION_NAME}).")
+                                }
+                                is UpdateCheckResult.Error -> {
+                                    showToast(result.message)
+                                }
+                            }
+                        } finally {
+                            isCheckingUpdate = false
+                        }
+                    }
+                }
+            },
             onDismiss = { showProjectSheet = false }
+        )
+    }
+
+    availableUpdate?.let { updateInfo ->
+        fun launchInstaller(apkFile: File) {
+            if (!AppUpdater.canInstallPackages(context)) {
+                needsInstallPermission = true
+                return
+            }
+            needsInstallPermission = false
+            runCatching {
+                context.startActivity(AppUpdater.createInstallApkIntent(context, apkFile))
+            }.onFailure { err ->
+                updateError = "Gagal membuka installer: ${err.message ?: "kesalahan sistem"}"
+            }
+        }
+
+        UpdateDialog(
+            info = updateInfo,
+            isDownloading = isDownloadingUpdate,
+            downloadProgress = updateDownloadProgress,
+            errorMessage = updateError,
+            needsInstallPermission = needsInstallPermission,
+            downloadedReady = downloadedApkFile?.isFile == true,
+            onStartUpdate = {
+                if (!isDownloadingUpdate) {
+                    updateError = null
+                    needsInstallPermission = false
+                    updateDownloadProgress = 0
+                    isDownloadingUpdate = true
+                    updateDownloadJob = scope.launch {
+                        try {
+                            val result = AppUpdater.downloadAndVerifyApk(
+                                context = context,
+                                info = updateInfo,
+                                onProgress = { pct -> updateDownloadProgress = pct }
+                            )
+                            result.onSuccess { apkFile ->
+                                downloadedApkFile = apkFile
+                                launchInstaller(apkFile)
+                            }.onFailure { err ->
+                                if (err !is kotlinx.coroutines.CancellationException) {
+                                    updateError = err.message ?: "Gagal mengunduh pembaruan."
+                                }
+                            }
+                        } finally {
+                            isDownloadingUpdate = false
+                            updateDownloadJob = null
+                        }
+                    }
+                }
+            },
+            onCancelDownload = {
+                updateDownloadJob?.cancel()
+                updateDownloadJob = null
+                isDownloadingUpdate = false
+                updateDownloadProgress = 0
+                updateError = "Unduhan dibatalkan."
+            },
+            onOpenInstallPermission = {
+                runCatching {
+                    context.startActivity(AppUpdater.createUnknownSourcesSettingsIntent(context))
+                }.onFailure {
+                    updateError = "Tidak dapat membuka pengaturan izin instalasi."
+                }
+            },
+            onInstallDownloaded = {
+                val apkFile = downloadedApkFile
+                if (apkFile != null && apkFile.isFile) {
+                    launchInstaller(apkFile)
+                } else {
+                    updateError = "Berkas APK tidak ditemukan. Silakan unduh ulang."
+                }
+            },
+            onSkipVersion = {
+                AppUpdater.skipVersion(context, updateInfo.versionCode)
+                availableUpdate = null
+                showToast("Versi v${updateInfo.versionName} dilewati.")
+            },
+            onDismiss = {
+                if (!isDownloadingUpdate) {
+                    availableUpdate = null
+                }
+            }
         )
     }
 

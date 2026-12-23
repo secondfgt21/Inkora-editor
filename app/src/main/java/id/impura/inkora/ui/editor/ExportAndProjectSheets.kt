@@ -22,8 +22,10 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -169,11 +171,13 @@ fun ProjectSheet(
     pageCount: Int,
     hasUnsavedChanges: Boolean,
     rustEngineVersion: String,
+    isCheckingUpdate: Boolean,
     onTitleChange: (String) -> Unit,
     onSaveProject: () -> Unit,
     onOpenProject: () -> Unit,
     onImportMultipleImages: () -> Unit,
     onNewPracticeProject: () -> Unit,
+    onCheckUpdate: () -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -261,7 +265,7 @@ fun ProjectSheet(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        "Inkora Mobile v${BuildConfig.VERSION_NAME} • $pageCount halaman aktif",
+                        "Inkora Mobile v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) • $pageCount halaman aktif",
                         style = MaterialTheme.typography.labelLarge
                     )
                     Text(
@@ -274,6 +278,25 @@ fun ProjectSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = InkoraMuted
                     )
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = onCheckUpdate,
+                        enabled = !isCheckingUpdate,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Memeriksa Pembaruan...")
+                        } else {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Cek Update")
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))

@@ -25,6 +25,16 @@ val hasReleaseKeystore: Boolean = !keystorePath.isNullOrBlank() &&
     !keyAlias.isNullOrBlank() &&
     !keyPassword.isNullOrBlank()
 
+val configuredVersionCode: Int = (
+    (project.findProperty("INKORA_VERSION_CODE") as? String)
+        ?: System.getenv("INKORA_VERSION_CODE")
+    )?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+
+val configuredVersionName: String = (
+    (project.findProperty("INKORA_VERSION_NAME") as? String)
+        ?: System.getenv("INKORA_VERSION_NAME")
+    )?.trim()?.takeIf { it.isNotEmpty() } ?: "1.0.0"
+
 android {
     namespace = "id.impura.inkora"
     compileSdk = 35
@@ -34,8 +44,8 @@ android {
         applicationId = "id.impura.inkora"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-phase1"
+        versionCode = configuredVersionCode
+        versionName = configuredVersionName
 
         ndk {
             abiFilters += configuredAbis
