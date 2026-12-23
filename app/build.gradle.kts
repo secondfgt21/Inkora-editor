@@ -14,16 +14,16 @@ val configuredAbis: List<String> = (project.findProperty("abiFilters") as? Strin
     ?.takeIf { it.isNotEmpty() }
     ?: listOf("arm64-v8a")
 
-val keystorePath: String? = System.getenv("INKORA_KEYSTORE_PATH")
-val keystorePassword: String? = System.getenv("INKORA_KEYSTORE_PASSWORD")
-val keyAlias: String? = System.getenv("INKORA_KEY_ALIAS")
-val keyPassword: String? = System.getenv("INKORA_KEY_PASSWORD")
+val releaseKeystorePath: String? = System.getenv("INKORA_KEYSTORE_PATH")
+val releaseKeystorePassword: String? = System.getenv("INKORA_KEYSTORE_PASSWORD")
+val releaseKeyAlias: String? = System.getenv("INKORA_KEY_ALIAS")
+val releaseKeyPassword: String? = System.getenv("INKORA_KEY_PASSWORD")
 
-val hasReleaseKeystore: Boolean = !keystorePath.isNullOrBlank() &&
-    File(keystorePath).isFile &&
-    !keystorePassword.isNullOrBlank() &&
-    !keyAlias.isNullOrBlank() &&
-    !keyPassword.isNullOrBlank()
+val hasReleaseKeystore: Boolean = !releaseKeystorePath.isNullOrBlank() &&
+    File(releaseKeystorePath).isFile &&
+    !releaseKeystorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
 
 val configuredVersionCode: Int = (
     (project.findProperty("INKORA_VERSION_CODE") as? String)
@@ -59,10 +59,10 @@ android {
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
-                storeFile = File(keystorePath!!)
-                storePassword = keystorePassword
-                this.keyAlias = keyAlias
-                this.keyPassword = keyPassword
+                storeFile = File(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
                 enableV1Signing = true
                 enableV2Signing = true
             }
