@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.automirrored.filled.FormatAlignRight
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -73,7 +76,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -97,11 +99,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import id.impura.inkora.BuildConfig
 import id.impura.inkora.editor.AndroidTextMeasurer
 import id.impura.inkora.editor.AppUpdater
 import id.impura.inkora.editor.ArchitectureContracts
+import id.impura.inkora.editor.AutoCleanScope
 import id.impura.inkora.editor.RemoteVersionInfo
 import id.impura.inkora.editor.UpdateCheckResult
 import id.impura.inkora.editor.BatchProcessOutcome
@@ -119,6 +123,7 @@ import id.impura.inkora.editor.HarvestBox
 import id.impura.inkora.editor.HarvestRoiResult
 import id.impura.inkora.editor.InkoraFontManager
 import id.impura.inkora.editor.LastRepairSnapshot
+import id.impura.inkora.editor.ManualPendingScript
 import id.impura.inkora.editor.MultiPickMode
 import id.impura.inkora.editor.MultiRegionManager
 import id.impura.inkora.editor.MultiSettings
@@ -129,6 +134,7 @@ import id.impura.inkora.editor.ProjectStorage
 import id.impura.inkora.editor.QueuedRegion
 import id.impura.inkora.editor.RepairMaskHelper
 import id.impura.inkora.editor.RepairSettings
+import id.impura.inkora.editor.ScriptEntryKind
 import id.impura.inkora.editor.ScriptParser
 import id.impura.inkora.editor.ScriptQueueState
 import id.impura.inkora.editor.TextAlignMode
@@ -240,6 +246,10 @@ fun EditorScreen(
 
     // State Fase 3C: Multi, Naskah, Gaya balon, Multi-Halaman
     var multiSettings by remember { mutableStateOf(MultiSettings()) }
+    var autoCleanScope by remember { mutableStateOf(AutoCleanScope.BALLOONS_ONLY) }
+    var autoFillCleanToo by remember { mutableStateOf(false) }
+    var matchSmallToRemaining by remember { mutableStateOf(false) }
+    var manualScriptPending by remember { mutableStateOf<List<ManualPendingScript>>(emptyList()) }
     var scriptQueue by remember { mutableStateOf(ScriptQueueState()) }
     var styleStoreRevision by remember { mutableIntStateOf(0) }
     var showMultiQueueSheet by remember { mutableStateOf(false) }
@@ -934,7 +944,8 @@ fun EditorScreen(
                     }
                     val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                         ?: error("Berkas naskah kosong")
-                    ScriptParser.parseAuto(text, name)
+                    val fmt = ScriptParser.detectFormat(name, text)
+                    ScriptParser.parseToCanonicalLines(text, fmt)
                 }
             }
             res.onSuccess { lines ->
@@ -1268,24 +1279,13 @@ fun EditorScreen(
                                 bitmapRevision++
                             }
 
-                            val keptLayers = if (cleanOnInsert) {
+                            val nextLayers = if (cleanOnInsert) {
                                 beforeLayers.filterNot { area.containsApprox(it.x, it.y) }
                             } else {
                                 beforeLayers
                             }
+                            val nextSel = beforeSel?.takeIf { id -> nextLayers.any { it.id == id } }
 
-                            val fitted = withContext(Dispatchers.Default) {
-                                MultiRegionManager.buildLayerForRegion(
-                                    region = region,
-                                    text = "Teks baru",
-                                    styleStore = styleStore,
-                                    autoStyles = multiSettings.autoStyles,
-                                    autoFit = true,
-                                    measurer = measurer
-                                )
-                            }
-
-                            val nextLayers = keptLayers + fitted
                             if (capturedBefore != null) {
                                 withContext(Dispatchers.IO) {
                                     activeUndoManager.commitRasterChange(
@@ -1294,15 +1294,14 @@ fun EditorScreen(
                                         beforeLayers = beforeLayers,
                                         beforeSelectedId = beforeSel,
                                         afterLayers = nextLayers,
-                                        afterSelectedId = fitted.id
+                                        afterSelectedId = nextSel
                                     )
                                 }
-                            } else {
-                                activeUndoManager.recordLayerChange(beforeLayers, beforeSel, nextLayers, fitted.id)
+                            } else if (nextLayers != beforeLayers) {
+                                activeUndoManager.recordLayerChange(beforeLayers, beforeSel, nextLayers, nextSel)
                             }
                             layers = nextLayers
-                            selectedLayerId = fitted.id
-                            activeTool = EditorTool.SELECT
+                            selectedLayerId = nextSel
                             undoVersion++
                             showToast("Balon ${meta.kind.jsName} dibersihkan.")
                         }
@@ -1313,6 +1312,298 @@ fun EditorScreen(
                 activeJob = null
             }
         }
+    }
+
+    /**
+     * **Auto Bersihkan** (1 ketuk untuk satu halaman):
+     * `scanBalloons` → filter cakupan (`Hanya Balon` / `Semua`) → `batchClean` dalam 1 panggilan JNI
+     * tanpa menambahkan layer teks baru, tercatat sebagai 1 langkah Undo, dan hasil region disimpan ke `multiQueue`.
+     */
+    fun runAutoCleanPage() {
+        if (activeJob?.isActive == true) return
+        val scopeMode = autoCleanScope
+        val bmp = baseBitmap
+        val beforeLayers = layers
+        val beforeSel = selectedLayerId
+
+        activeJob = scope.launch {
+            busyMessage = "Memindai halaman (${scopeMode.labelId})..."
+            try {
+                val rgbaBuf = withContext(Dispatchers.Default) { RgbaBuffer.fromBitmap(bmp) }
+                val direct = withContext(Dispatchers.Default) { rgbaBuf.toDirectByteBuffer() }
+
+                val scanRes = engine.scanBalloons(
+                    pageDirect = direct,
+                    width = bmp.width,
+                    height = bmp.height,
+                    boxX = 0.0,
+                    boxY = 0.0,
+                    boxW = bmp.width.toDouble(),
+                    boxH = bmp.height.toDouble(),
+                    tolerance = multiSettings.tolerance,
+                    rtl = multiSettings.rtl
+                )
+                when (scanRes) {
+                    is EngineResult.Failure -> {
+                        if (scanRes.code == NativeStatus.ERR_CANCELLED) showToast("Auto Bersihkan dibatalkan.")
+                        else showToast(scanRes.message)
+                        return@launch
+                    }
+                    is EngineResult.Success -> {
+                        val allScanned = MultiRegionManager.sortReadingOrder(
+                            scanRes.data.items.map { QueuedRegion.fromMetadata(it) },
+                            multiSettings.rtl
+                        )
+                        val filtered = MultiRegionManager.filterAutoCleanScope(allScanned, scopeMode)
+                        if (filtered.isEmpty()) {
+                            showToast("Tidak ada area yang cocok (${scopeMode.labelId}) di halaman ini.")
+                            return@launch
+                        }
+
+                        busyMessage = "Membersihkan ${filtered.size} area (${scopeMode.labelId})..."
+                        val jobs = filtered.map { it.toBatchJob(multiSettings.tolerance) }
+                        val cleanRes = engine.batchClean(direct, bmp.width, bmp.height, jobs)
+                        when (cleanRes) {
+                            is EngineResult.Failure -> {
+                                if (cleanRes.code == NativeStatus.ERR_CANCELLED) showToast("Auto Bersihkan dibatalkan.")
+                                else showToast(cleanRes.message)
+                                return@launch
+                            }
+                            is EngineResult.Success -> {
+                                val dirtyRoi = cleanRes.data.dirtyRoi
+                                val capturedBefore = dirtyRoi?.let { roi ->
+                                    withContext(Dispatchers.IO) { activeUndoManager.captureBeforeRaster(bmp, roi) }
+                                }
+                                if (dirtyRoi != null) {
+                                    withContext(Dispatchers.Default) {
+                                        rgbaBuf.copyFromDirectByteBuffer(direct)
+                                        val argb = RgbaBuffer.straightRgbaToArgbInts(rgbaBuf.bytes)
+                                        bmp.setPixels(argb, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                                    }
+                                    bitmapRevision++
+                                }
+
+                                val nextLayers = if (cleanOnInsert) {
+                                    val areas = filtered.map { it.toBubbleArea() }
+                                    beforeLayers.filterNot { l -> areas.any { it.containsApprox(l.x, l.y) } }
+                                } else {
+                                    beforeLayers
+                                }
+                                val nextSel = beforeSel?.takeIf { id -> nextLayers.any { it.id == id } }
+
+                                if (capturedBefore != null) {
+                                    withContext(Dispatchers.IO) {
+                                        activeUndoManager.commitRasterChange(
+                                            imageAfter = bmp,
+                                            capturedBefore = capturedBefore,
+                                            beforeLayers = beforeLayers,
+                                            beforeSelectedId = beforeSel,
+                                            afterLayers = nextLayers,
+                                            afterSelectedId = nextSel
+                                        )
+                                    }
+                                } else if (nextLayers != beforeLayers) {
+                                    activeUndoManager.recordLayerChange(beforeLayers, beforeSel, nextLayers, nextSel)
+                                }
+
+                                layers = nextLayers
+                                selectedLayerId = nextSel
+                                // Simpan seluruh hasil deteksi ke antrean Multi agar bisa langsung lanjut Auto Isi tanpa scan ulang
+                                multiQueue = allScanned
+                                undoVersion++
+                                showToast("Auto Bersihkan selesai: ${filtered.size} area dibersihkan.")
+                            }
+                        }
+                    }
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    /**
+     * **Auto Isi** dari antrean `Naskah` bertanda (`-`, `[`, `<`, `**`, `//`):
+     * memindai halaman otomatis jika `multiQueue` kosong, mencocokkan deterministik tanpa menggeser urutan `-`
+     * untuk `<` dan `**`, opsional membersihkan region sekaligus, lalu mencatat 1 langkah Undo.
+     */
+    fun runAutoFillFromScript() {
+        if (activeJob?.isActive == true) return
+        val remainingEntries = scriptQueue.remainingEntries
+        if (remainingEntries.isEmpty()) {
+            showToast("Belum ada baris naskah tersisa untuk diisi.")
+            return
+        }
+        val bmp = baseBitmap
+        val beforeLayers = layers
+        val beforeSel = selectedLayerId
+        val shouldClean = autoFillCleanToo
+        val matchSmall = matchSmallToRemaining
+
+        activeJob = scope.launch {
+            try {
+                val rgbaBuf = withContext(Dispatchers.Default) { RgbaBuffer.fromBitmap(bmp) }
+                val direct = withContext(Dispatchers.Default) { rgbaBuf.toDirectByteBuffer() }
+
+                var targetRegions = multiQueue
+                if (targetRegions.isEmpty()) {
+                    busyMessage = "Memindai halaman untuk Auto Isi..."
+                    val scanRes = engine.scanBalloons(
+                        pageDirect = direct,
+                        width = bmp.width,
+                        height = bmp.height,
+                        boxX = 0.0,
+                        boxY = 0.0,
+                        boxW = bmp.width.toDouble(),
+                        boxH = bmp.height.toDouble(),
+                        tolerance = multiSettings.tolerance,
+                        rtl = multiSettings.rtl
+                    )
+                    when (scanRes) {
+                        is EngineResult.Failure -> {
+                            if (scanRes.code == NativeStatus.ERR_CANCELLED) showToast("Auto Isi dibatalkan.")
+                            else showToast(scanRes.message)
+                            return@launch
+                        }
+                        is EngineResult.Success -> {
+                            targetRegions = MultiRegionManager.sortReadingOrder(
+                                scanRes.data.items.map { QueuedRegion.fromMetadata(it) },
+                                multiSettings.rtl
+                            )
+                            multiQueue = targetRegions
+                        }
+                    }
+                }
+
+                val plan = MultiRegionManager.planAutoFill(
+                    regions = targetRegions,
+                    entries = remainingEntries,
+                    rtl = multiSettings.rtl,
+                    matchSmallToRemainingBalloons = matchSmall
+                )
+
+                if (plan.assignments.isEmpty() && plan.manualPending.isEmpty()) {
+                    showToast("Tidak ada region cocok untuk naskah tersisa. Pindai atau tambah Area manual.")
+                    return@launch
+                }
+
+                var dirtyRoi: id.impura.inkora.nativebridge.RoiRectDto? = null
+                var capturedBefore: Pair<id.impura.inkora.editor.RoiPatch, java.io.File>? = null
+                if (shouldClean && plan.assignments.isNotEmpty()) {
+                    busyMessage = "Membersihkan & mengisi ${plan.assignments.size} area..."
+                    val jobs = plan.assignments.map { it.region.toBatchJob(multiSettings.tolerance) }
+                    val cleanRes = engine.batchClean(direct, bmp.width, bmp.height, jobs)
+                    when (cleanRes) {
+                        is EngineResult.Failure -> {
+                            if (cleanRes.code == NativeStatus.ERR_CANCELLED) showToast("Auto Isi dibatalkan.")
+                            else showToast(cleanRes.message)
+                            return@launch
+                        }
+                        is EngineResult.Success -> {
+                            dirtyRoi = cleanRes.data.dirtyRoi
+                            capturedBefore = dirtyRoi?.let { roi ->
+                                withContext(Dispatchers.IO) { activeUndoManager.captureBeforeRaster(bmp, roi) }
+                            }
+                            if (dirtyRoi != null) {
+                                withContext(Dispatchers.Default) {
+                                    rgbaBuf.copyFromDirectByteBuffer(direct)
+                                    val argb = RgbaBuffer.straightRgbaToArgbInts(rgbaBuf.bytes)
+                                    bmp.setPixels(argb, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                                }
+                                bitmapRevision++
+                            }
+                        }
+                    }
+                } else {
+                    busyMessage = "Menyusun ${plan.assignments.size} teks ke balon..."
+                }
+
+                val keptLayers = if (cleanOnInsert && plan.assignments.isNotEmpty()) {
+                    val areas = plan.assignments.map { it.region.toBubbleArea() }
+                    beforeLayers.filterNot { l -> areas.any { it.containsApprox(l.x, l.y) } }
+                } else {
+                    beforeLayers
+                }
+
+                val builtLayers = withContext(Dispatchers.Default) {
+                    plan.assignments.map { assign ->
+                        MultiRegionManager.buildLayerForRegion(
+                            region = assign.region,
+                            text = assign.entry.text,
+                            styleStore = styleStore,
+                            autoStyles = multiSettings.autoStyles,
+                            autoFit = true,
+                            measurer = measurer,
+                            sizeScale = assign.sizeScale
+                        )
+                    }
+                }
+
+                val nextLayers = keptLayers + builtLayers
+                val nextSel = builtLayers.lastOrNull()?.id ?: beforeSel
+
+                if (capturedBefore != null) {
+                    withContext(Dispatchers.IO) {
+                        activeUndoManager.commitRasterChange(
+                            imageAfter = bmp,
+                            capturedBefore = capturedBefore,
+                            beforeLayers = beforeLayers,
+                            beforeSelectedId = beforeSel,
+                            afterLayers = nextLayers,
+                            afterSelectedId = nextSel
+                        )
+                    }
+                } else if (builtLayers.isNotEmpty() || nextLayers != beforeLayers) {
+                    activeUndoManager.recordLayerChange(beforeLayers, beforeSel, nextLayers, nextSel)
+                }
+
+                layers = nextLayers
+                selectedLayerId = nextSel
+                if (plan.consumedEntryCount > 0) {
+                    scriptQueue = scriptQueue.advanceBy(plan.consumedEntryCount)
+                }
+                if (plan.manualPending.isNotEmpty()) {
+                    manualScriptPending = manualScriptPending + plan.manualPending
+                }
+                undoVersion++
+                val summary = buildString {
+                    append("Auto Isi selesai: ${builtLayers.size} terpasang")
+                    if (plan.manualPending.isNotEmpty()) {
+                        append(", ${plan.manualPending.size} perlu dipasang manual")
+                    }
+                }
+                showToast(summary)
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    /** Pasang satu entri manual (`<` luar balon atau `**` teks kecil) ke tengah kanvas. */
+    fun placeManualScriptEntry(item: ManualPendingScript) {
+        val before = layers
+        val beforeSel = selectedLayerId
+        val bmp = baseBitmap
+        val isSmall = item.entry.kind == ScriptEntryKind.SMALL
+        val basePx = (bmp.width * 0.036).roundToInt().coerceIn(18, 44)
+        val fontSize = if (isSmall) (basePx * MultiRegionManager.SMALL_TEXT_SCALE).roundToInt().coerceAtLeast(12) else basePx
+        val newLayer = TextLayer(
+            text = item.entry.text,
+            x = bmp.width / 2.0,
+            y = bmp.height / 2.0,
+            w = (bmp.width * 0.42).coerceIn(120.0, 420.0),
+            size = fontSize
+        )
+        val next = before + newLayer
+        activeUndoManager.recordLayerChange(before, beforeSel, next, newLayer.id)
+        layers = next
+        selectedLayerId = newLayer.id
+        activeTool = EditorTool.SELECT
+        manualScriptPending = manualScriptPending.filterNot { it.id == item.id }
+        undoVersion++
+        showToast("Teks ${item.entry.displayBadge} dipasang. Geser ke posisi yang diinginkan.")
     }
 
     // Penanganan tombol Back rapi (termasuk keluar dari Pratinjau Layar Penuh)
@@ -1373,21 +1664,40 @@ fun EditorScreen(
                     msg.contains("error", ignoreCase = true) ||
                     msg.contains("tidak valid", ignoreCase = true) ||
                     msg.contains("melebihi batas", ignoreCase = true)
-                Snackbar(
-                    snackbarData = data,
-                    shape = RoundedCornerShape(10.dp),
-                    containerColor = InkoraInk,
-                    contentColor = Color.White,
-                    actionColor = Color(0xFF7CA0FF),
-                    dismissActionContentColor = Color(0xFFCBD5E1),
-                    modifier = if (isError) {
-                        Modifier
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .border(1.5.dp, Color(0xFFFF6B81), RoundedCornerShape(10.dp))
-                    } else {
-                        Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                Surface(
+                    color = Color(0xFF1B2336),
+                    shape = RoundedCornerShape(12.dp),
+                    shadowElevation = 6.dp,
+                    border = if (isError) BorderStroke(1.5.dp, Color(0xFFFF6B81)) else null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = msg,
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        val actionLabel = data.visuals.actionLabel
+                        if (!actionLabel.isNullOrBlank()) {
+                            TextButton(onClick = { data.performAction() }) {
+                                Text(
+                                    text = actionLabel,
+                                    color = Color(0xFF8AB4FF),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
-                )
+                }
             }
         },
         topBar = {
@@ -1521,28 +1831,58 @@ fun EditorScreen(
                     // Bar kontekstual sesuai alat aktif
                     when (activeTool) {
                         EditorTool.CLEAN -> {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(InkoraShade)
-                                    .horizontalScroll(rememberScrollState())
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                InkoraSegmentedControl(
-                                    options = listOf(
-                                        SegmentedOption(BubbleCleanMode.STANDARD, "Standar"),
-                                        SegmentedOption(BubbleCleanMode.SMART_REPAIR, "Smart Repair")
-                                    ),
-                                    selected = cleanMode,
-                                    onSelect = { cleanMode = it }
-                                )
-                                InkoraToggleChip(
-                                    label = "Timpa teks",
-                                    checked = cleanOnInsert,
-                                    onClick = { cleanOnInsert = !cleanOnInsert }
-                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    InkoraSegmentedControl(
+                                        options = listOf(
+                                            SegmentedOption(BubbleCleanMode.STANDARD, "Standar"),
+                                            SegmentedOption(BubbleCleanMode.SMART_REPAIR, "Smart Repair")
+                                        ),
+                                        selected = cleanMode,
+                                        onSelect = { cleanMode = it }
+                                    )
+                                    InkoraToggleChip(
+                                        label = "Hapus teks lama",
+                                        checked = cleanOnInsert,
+                                        onClick = { cleanOnInsert = !cleanOnInsert }
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    InkoraSegmentedControl(
+                                        options = listOf(
+                                            SegmentedOption(AutoCleanScope.BALLOONS_ONLY, AutoCleanScope.BALLOONS_ONLY.labelId),
+                                            SegmentedOption(AutoCleanScope.ALL, AutoCleanScope.ALL.labelId)
+                                        ),
+                                        selected = autoCleanScope,
+                                        onSelect = { autoCleanScope = it }
+                                    )
+                                    Button(
+                                        enabled = busyMessage == null,
+                                        onClick = ::runAutoCleanPage
+                                    ) {
+                                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Auto Bersihkan")
+                                    }
+                                }
                             }
                         }
                         EditorTool.REPAIR -> {
@@ -1846,6 +2186,56 @@ fun EditorScreen(
                 }
             }
 
+            // Bar cepat melayang di kanvas untuk teks `<` / `**` yang perlu dipasang manual
+            if (!isFullscreenPreview && busyMessage == null && manualScriptPending.isNotEmpty()) {
+                val firstPending = manualScriptPending.first()
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    shadowElevation = 6.dp,
+                    color = Color.White,
+                    border = BorderStroke(1.dp, Color(0xFFFED7AA)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = if (firstPending.entry.kind == ScriptEntryKind.SMALL) Color(0xFFFCE7F3) else Color(0xFFFEF3C7),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "${firstPending.entry.displayBadge} (${manualScriptPending.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (firstPending.entry.kind == ScriptEntryKind.SMALL) Color(0xFFBE185D) else Color(0xFFB45309),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = firstPending.entry.text,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = InkoraInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { placeManualScriptEntry(firstPending) }) {
+                            Text("Pasang", fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(
+                            onClick = { manualScriptPending = manualScriptPending.filterNot { it.id == firstPending.id } },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Abaikan", tint = InkoraMuted, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+
             // Indikator loading + tombol Batal coroutine (CancelToken)
             if (busyMessage != null) {
                 Surface(
@@ -2125,6 +2515,16 @@ fun EditorScreen(
     if (showScriptSheet) {
         ScriptSheet(
             queueState = scriptQueue,
+            manualPending = manualScriptPending,
+            autoFillCleanToo = autoFillCleanToo,
+            matchSmallToRemaining = matchSmallToRemaining,
+            onToggleAutoFillCleanToo = { autoFillCleanToo = !autoFillCleanToo },
+            onToggleMatchSmallToRemaining = { matchSmallToRemaining = !matchSmallToRemaining },
+            onAutoFill = ::runAutoFillFromScript,
+            onPlaceManualPending = ::placeManualScriptEntry,
+            onDismissManualPending = { id ->
+                manualScriptPending = manualScriptPending.filterNot { it.id == id }
+            },
             onUpdateQueue = { scriptQueue = it },
             onImportScriptFile = {
                 scriptPicker.launch(arrayOf("text/plain", "text/tab-separated-values", "application/x-subrip", "*/*"))

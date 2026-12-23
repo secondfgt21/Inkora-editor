@@ -54,26 +54,22 @@ fun InkoraTheme(
         titleLarge = TextStyle(
             fontFamily = uiFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 20.sp,
-            color = InkoraInk
+            fontSize = 20.sp
         ),
         titleMedium = TextStyle(
             fontFamily = uiFontFamily,
             fontWeight = FontWeight.Bold,
-            fontSize = 15.sp,
-            color = InkoraInk
+            fontSize = 15.sp
         ),
         bodyMedium = TextStyle(
             fontFamily = uiFontFamily,
             fontWeight = FontWeight.Normal,
-            fontSize = 14.sp,
-            color = InkoraInk
+            fontSize = 14.sp
         ),
         bodySmall = TextStyle(
             fontFamily = uiFontFamily,
             fontWeight = FontWeight.Normal,
-            fontSize = 12.sp,
-            color = InkoraMuted
+            fontSize = 12.sp
         ),
         labelLarge = TextStyle(
             fontFamily = uiFontFamily,

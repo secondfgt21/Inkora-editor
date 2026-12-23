@@ -122,9 +122,38 @@ sealed interface BatchProcessOutcome {
     ) : BatchProcessOutcome
 }
 
+/** Cakupan pembersihan satu ketuk untuk fitur **Auto Bersihkan**. */
+enum class AutoCleanScope(val labelId: String) {
+    BALLOONS_ONLY("Hanya Balon"),
+    ALL("Semua")
+}
+
+/** Pasangan satu entri naskah bersih ke satu region hasil deteksi pada **Auto Isi**. */
+data class AutoFillAssignment(
+    val entryIndex: Int,
+    val entry: ScriptEntry,
+    val region: QueuedRegion,
+    val sizeScale: Double = 1.0
+)
+
+/** Entri naskah yang perlu dipasang manual oleh pengguna (`<` luar balon atau `**` teks kecil). */
+data class ManualPendingScript(
+    val id: String = UUID.randomUUID().toString(),
+    val entry: ScriptEntry
+)
+
+/** Rencana pencocokan deterministik **Auto Isi** antara region halaman dan antrean naskah. */
+data class AutoFillPlan(
+    val assignments: List<AutoFillAssignment>,
+    val manualPending: List<ManualPendingScript>,
+    val consumedEntryCount: Int
+)
+
 /**
  * Pengelola antrean Multi-balon (`multi.js` & `editor.js` `processMulti()`):
  * - Pengurutan arah baca `ltr` / `rtl` (`0.42 * min(h)` per baris)
+ * - Filter cakupan **Auto Bersihkan** (`Hanya Balon` vs `Semua`)
+ * - Pencocokan deterministik **Auto Isi** berbasis penandaan naskah (`-`, `[`, `<`, `**`, `//`)
  * - Validasi & *rollback* atomis saat batch dibatalkan/gagal
  * - Pembangunan layer teks dengan **Gaya Utama** per jenis balon (`BubbleStyleStore`)
  * - *Rapikan balon satu halaman* (`arrangePage` di `typeset.js`).
@@ -132,6 +161,168 @@ sealed interface BatchProcessOutcome {
 object MultiRegionManager {
 
     const val MAX_MANUAL_AREA_PIXELS: Double = 1_800_000.0
+    const val SMALL_TEXT_SCALE: Double = 0.78
+
+    /** Filter region sesuai cakupan **Auto Bersihkan** (`Hanya Balon` vs `Semua`). */
+    fun filterAutoCleanScope(regions: List<QueuedRegion>, scope: AutoCleanScope): List<QueuedRegion> =
+        when (scope) {
+            AutoCleanScope.BALLOONS_ONLY -> regions.filter {
+                it.kind == BubbleKind.DIALOG || it.kind == BubbleKind.JOINED || it.kind == BubbleKind.THOUGHT
+            }
+            AutoCleanScope.ALL -> regions
+        }
+
+    /**
+     * Pencocokan deterministik antara region halaman dan entri naskah bertanda:
+     * - `BALLOON` (`-`) + lanjutan `//` → region `DIALOG`, `THOUGHT`, `JOINED` (prioritaskan `JOINED` untuk rangkaian `//`).
+     * - `BOX` (`[`) + lanjutan `//` → region `NARRATION`, `SYSTEM` (serta `JOINED` bila melanjutkan kotak).
+     * - `OUTSIDE` (`<`) → tidak pernah memakan slot balon/kotak; masuk daftar [AutoFillPlan.manualPending].
+     * - `SMALL` (`**`) → tidak menggeser urutan `-`; masuk `manualPending` atau dicocokkan ke balon tersisa bila [matchSmallToRemainingBalloons] aktif.
+     */
+    fun planAutoFill(
+        regions: List<QueuedRegion>,
+        entries: List<ScriptEntry>,
+        rtl: Boolean,
+        matchSmallToRemainingBalloons: Boolean = false
+    ): AutoFillPlan {
+        if (entries.isEmpty()) return AutoFillPlan(emptyList(), emptyList(), 0)
+        val ordered = sortReadingOrder(regions, rtl)
+        val used = BooleanArray(ordered.size)
+        val assignments = ArrayList<AutoFillAssignment>()
+        val manualPending = ArrayList<ManualPendingScript>()
+        val deferredSmall = ArrayList<Pair<Int, ScriptEntry>>()
+
+        fun isBalloonKind(k: BubbleKind): Boolean =
+            k == BubbleKind.DIALOG || k == BubbleKind.THOUGHT || k == BubbleKind.JOINED
+
+        fun isBoxKind(k: BubbleKind): Boolean =
+            k == BubbleKind.NARRATION || k == BubbleKind.SYSTEM
+
+        fun pickConsecutiveJoined(count: Int, allowBoxFallback: Boolean): List<Int>? {
+            if (count < 2) return null
+            // Cari rangkaian `count` region JOINED yang belum dipakai secara berurutan
+            val joinedIndices = ordered.indices.filter { !used[it] && ordered[it].kind == BubbleKind.JOINED }
+            if (joinedIndices.size >= count) {
+                for (start in 0..(joinedIndices.size - count)) {
+                    val slice = joinedIndices.subList(start, start + count)
+                    // Pastikan saling dekat (bertetangga)
+                    var adjacent = true
+                    for (k in 0 until slice.lastIndex) {
+                        val a = ordered[slice[k]]
+                        val b = ordered[slice[k + 1]]
+                        val maxDist = (a.w + b.w + a.h + b.h) * 0.85
+                        if (hypot(a.x - b.x, a.y - b.y) > maxDist) {
+                            adjacent = false
+                            break
+                        }
+                    }
+                    if (adjacent) return slice
+                }
+            }
+            if (allowBoxFallback) {
+                val boxOrJoined = ordered.indices.filter {
+                    !used[it] && (isBoxKind(ordered[it].kind) || ordered[it].kind == BubbleKind.JOINED)
+                }
+                if (boxOrJoined.size >= count) return boxOrJoined.take(count)
+            }
+            return null
+        }
+
+        var lastConsumedIdx = -1
+        var i = 0
+        while (i < entries.size) {
+            val e = entries[i]
+            when (e.kind) {
+                ScriptEntryKind.OUTSIDE -> {
+                    manualPending.add(ManualPendingScript(entry = e))
+                    lastConsumedIdx = i
+                    i++
+                }
+                ScriptEntryKind.SMALL -> {
+                    deferredSmall.add(i to e)
+                    lastConsumedIdx = i
+                    i++
+                }
+                ScriptEntryKind.BALLOON, ScriptEntryKind.BOX -> {
+                    // Kumpulkan seluruh rantai `//` yang menempel pada entri ini
+                    val chain = ArrayList<Pair<Int, ScriptEntry>>()
+                    chain.add(i to e)
+                    var j = i + 1
+                    while (j < entries.size && entries[j].isContinuation && entries[j].kind == e.kind) {
+                        chain.add(j to entries[j])
+                        j++
+                    }
+
+                    val isBox = e.kind == ScriptEntryKind.BOX
+                    val matchedIndices: List<Int> = if (chain.size >= 2) {
+                        val joinedRun = pickConsecutiveJoined(chain.size, allowBoxFallback = isBox)
+                        if (joinedRun != null) {
+                            joinedRun
+                        } else {
+                            ordered.indices.filter { idx ->
+                                !used[idx] && if (isBox) (isBoxKind(ordered[idx].kind) || ordered[idx].kind == BubbleKind.JOINED) else isBalloonKind(ordered[idx].kind)
+                            }.take(chain.size)
+                        }
+                    } else {
+                        val nextIdx = ordered.indices.firstOrNull { idx ->
+                            !used[idx] && if (isBox) isBoxKind(ordered[idx].kind) else isBalloonKind(ordered[idx].kind)
+                        }
+                        if (nextIdx != null) listOf(nextIdx) else emptyList()
+                    }
+
+                    if (matchedIndices.size == chain.size) {
+                        for (k in chain.indices) {
+                            val regIdx = matchedIndices[k]
+                            used[regIdx] = true
+                            val (entryIdx, entryObj) = chain[k]
+                            assignments.add(AutoFillAssignment(entryIdx, entryObj, ordered[regIdx], sizeScale = 1.0))
+                            lastConsumedIdx = entryIdx
+                        }
+                    } else if (matchedIndices.isNotEmpty()) {
+                        for (k in matchedIndices.indices) {
+                            val regIdx = matchedIndices[k]
+                            used[regIdx] = true
+                            val (entryIdx, entryObj) = chain[k]
+                            assignments.add(AutoFillAssignment(entryIdx, entryObj, ordered[regIdx], sizeScale = 1.0))
+                            lastConsumedIdx = entryIdx
+                        }
+                    } else {
+                        // Tidak ada lagi region yang cocok untuk jenis ini -> hentikan agar entri sisa tidak hangus
+                        break
+                    }
+                    i = j
+                }
+            }
+        }
+
+        // Proses `SMALL` (`**`) setelah balon utama selesai agar tidak pernah menggeser urutan `-`
+        if (deferredSmall.isNotEmpty()) {
+            val remainingSmallBalloons = if (matchSmallToRemainingBalloons) {
+                ordered.indices
+                    .filter { !used[it] && isBalloonKind(ordered[it].kind) }
+                    .sortedBy { ordered[it].w * ordered[it].h }
+                    .toMutableList()
+            } else {
+                mutableListOf()
+            }
+            for ((entryIdx, smallEntry) in deferredSmall) {
+                val targetIdx = remainingSmallBalloons.removeFirstOrNull()
+                if (targetIdx != null) {
+                    used[targetIdx] = true
+                    assignments.add(AutoFillAssignment(entryIdx, smallEntry, ordered[targetIdx], sizeScale = SMALL_TEXT_SCALE))
+                } else {
+                    manualPending.add(ManualPendingScript(entry = smallEntry))
+                }
+            }
+        }
+
+        val consumedCount = if (lastConsumedIdx >= 0) (lastConsumedIdx + 1) else 0
+        return AutoFillPlan(
+            assignments = assignments.sortedBy { it.entryIndex },
+            manualPending = manualPending,
+            consumedEntryCount = consumedCount
+        )
+    }
 
     /** Port pengurutan arah baca `ltr`/`rtl` (`multi.js` `finishBox`). */
     fun sortReadingOrder(regions: List<QueuedRegion>, rtl: Boolean): List<QueuedRegion> {
@@ -182,7 +373,7 @@ object MultiRegionManager {
     }
 
     /**
-     * Membangun [TextLayer] baru untuk satu region (dipakai oleh `Bersih` maupun `Multi`).
+     * Membangun [TextLayer] baru untuk satu region (dipakai oleh `Multi` & `Auto Isi`).
      * Menerapkan **Gaya Utama** dari [styleStore] bila `autoStyles` aktif; jika belum ada gaya
      * tersimpan, menghormati warna kontras panel `system` (`#FFFFFF` + stroke `#121429`) dan latar gelap.
      */
@@ -192,7 +383,8 @@ object MultiRegionManager {
         styleStore: BubbleStyleStore?,
         autoStyles: Boolean,
         autoFit: Boolean,
-        measurer: TextMeasurer
+        measurer: TextMeasurer,
+        sizeScale: Double = 1.0
     ): TextLayer {
         val area = region.toBubbleArea()
         val primaryStyle = if (autoStyles) styleStore?.primaryStyleFor(region.kind)?.style else null
@@ -229,12 +421,17 @@ object MultiRegionManager {
             val fitted = TypesetEngine.fitText(layer, area, measurer)
             if (fitted != null) {
                 layer = fitted
+                if (sizeScale != 1.0) {
+                    val scaledPx = (layer.size * sizeScale).roundToInt().coerceAtLeast(8)
+                    layer = layer.copy(size = scaledPx, rows = null)
+                }
                 if (primaryStyle == null && isSystem) {
                     layer = layer.copy(strokeSize = (layer.size * 0.1).roundToInt().coerceAtLeast(2))
                 }
             }
         } else {
-            layer = layer.copy(w = region.w * (layer.coverage / 100.0))
+            val scaledPx = (layer.size * sizeScale).roundToInt().coerceAtLeast(8)
+            layer = layer.copy(size = scaledPx, w = region.w * (layer.coverage / 100.0))
         }
         return layer
     }

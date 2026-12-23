@@ -65,13 +65,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import id.impura.inkora.editor.AutoCleanScope
 import id.impura.inkora.editor.BubbleStyleData
 import id.impura.inkora.editor.BubbleStyleEntry
 import id.impura.inkora.editor.BubbleStyleStore
+import id.impura.inkora.editor.ManualPendingScript
 import id.impura.inkora.editor.MultiPickMode
 import id.impura.inkora.editor.MultiSettings
 import id.impura.inkora.editor.PageSummaryItem
 import id.impura.inkora.editor.QueuedRegion
+import id.impura.inkora.editor.ScriptEntry
+import id.impura.inkora.editor.ScriptEntryKind
 import id.impura.inkora.editor.ScriptFormat
 import id.impura.inkora.editor.ScriptParser
 import id.impura.inkora.editor.ScriptQueueState
@@ -349,16 +353,25 @@ fun MultiQueueSheet(
 /**
  * Sheet **Naskah** (impor `.txt`/`.tsv`/`.srt`, tempel teks, antrean baris, geser/hapus/reset).
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ScriptSheet(
     queueState: ScriptQueueState,
+    manualPending: List<ManualPendingScript>,
+    autoFillCleanToo: Boolean,
+    matchSmallToRemaining: Boolean,
+    onToggleAutoFillCleanToo: () -> Unit,
+    onToggleMatchSmallToRemaining: () -> Unit,
+    onAutoFill: () -> Unit,
+    onPlaceManualPending: (ManualPendingScript) -> Unit,
+    onDismissManualPending: (String) -> Unit,
     onUpdateQueue: (ScriptQueueState) -> Unit,
     onImportScriptFile: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var pasteInput by remember { mutableStateOf("") }
     var selectedFormat by remember { mutableStateOf(ScriptFormat.TXT) }
+    val entries = queueState.entries
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -377,7 +390,7 @@ fun ScriptSheet(
                 Column {
                     Text("Naskah Dialog", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Tersisa ${queueState.remainingCount} dari ${queueState.lines.size} baris (aktif #${queueState.safeIndex + 1})",
+                        "Tersisa ${queueState.remainingCount} dari ${entries.size} baris (aktif #${queueState.safeIndex + 1})",
                         style = MaterialTheme.typography.bodySmall,
                         color = InkoraMuted
                     )
@@ -386,6 +399,101 @@ fun ScriptSheet(
                     Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Impor")
+                }
+            }
+
+            // Legenda ringkas 5 aturan penandaan naskah
+            Surface(color = InkoraShade, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Penandaan otomatis (simbol dihapus saat masuk kanvas):", style = MaterialTheme.typography.labelMedium, color = InkoraInk)
+                    Text(
+                        "- Balon  •  [ Kotak  •  // Sambung  •  < Luar  •  ** Kecil",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkoraMuted
+                    )
+                }
+            }
+
+            // Kontrol Auto Isi langsung dari sheet Naskah
+            if (queueState.remainingCount > 0) {
+                Surface(color = InkoraTint, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                onDismiss()
+                                onAutoFill()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Auto Isi ke Halaman (${queueState.remainingCount} baris tersisa)")
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            InkoraToggleChip(
+                                label = "Sekalian bersihkan",
+                                checked = autoFillCleanToo,
+                                onClick = onToggleAutoFillCleanToo
+                            )
+                            InkoraToggleChip(
+                                label = "Cocokkan ** ke balon sisa",
+                                checked = matchSmallToRemaining,
+                                onClick = onToggleMatchSmallToRemaining
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Daftar teks `<` / `**` yang perlu dipasang manual
+            if (manualPending.isNotEmpty()) {
+                HorizontalDivider(color = InkoraBorder)
+                Text(
+                    "Perlu dipasang manual (${manualPending.size})",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = InkoraInk
+                )
+                manualPending.forEach { item ->
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = Color(0xFFFFF7ED),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, Color(0xFFFED7AA), RoundedCornerShape(8.dp))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ScriptEntryBadge(entry = item.entry)
+                            Text(
+                                text = item.entry.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = InkoraInk,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = {
+                                    onDismiss()
+                                    onPlaceManualPending(item)
+                                }
+                            ) {
+                                Text("Pasang", fontWeight = FontWeight.Bold)
+                            }
+                            IconButton(
+                                onClick = { onDismissManualPending(item.id) },
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Abaikan", tint = InkoraMuted, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
                 }
             }
 
@@ -411,7 +519,7 @@ fun ScriptSheet(
                 Button(
                     enabled = pasteInput.isNotBlank(),
                     onClick = {
-                        val parsed = ScriptParser.parse(pasteInput, selectedFormat)
+                        val parsed = ScriptParser.parseToCanonicalLines(pasteInput, selectedFormat)
                         if (parsed.isNotEmpty()) {
                             onUpdateQueue(ScriptQueueState(lines = queueState.lines + parsed, activeIndex = queueState.safeIndex))
                             pasteInput = ""
@@ -431,7 +539,7 @@ fun ScriptSheet(
                 }
             }
 
-            if (queueState.lines.isNotEmpty()) {
+            if (entries.isNotEmpty()) {
                 HorizontalDivider(color = InkoraBorder)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -443,7 +551,7 @@ fun ScriptSheet(
                         Text("Hapus semua", color = InkoraDanger)
                     }
                 }
-                queueState.lines.forEachIndexed { idx, line ->
+                entries.forEachIndexed { idx, entry ->
                     val isCurrent = idx == queueState.safeIndex
                     val isUsed = idx < queueState.safeIndex
                     Surface(
@@ -455,16 +563,18 @@ fun ScriptSheet(
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = "${idx + 1}.",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (isCurrent) InkoraBlue else InkoraMuted,
-                                modifier = Modifier.width(28.dp)
+                                modifier = Modifier.width(24.dp)
                             )
+                            ScriptEntryBadge(entry = entry)
                             Text(
-                                text = line,
+                                text = entry.text,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isUsed) InkoraMuted else InkoraInk,
                                 maxLines = 2,
@@ -497,6 +607,27 @@ fun ScriptSheet(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+}
+
+@Composable
+private fun ScriptEntryBadge(entry: ScriptEntry) {
+    val (bg, fg) = when {
+        entry.isContinuation -> Color(0xFFEDE9FE) to Color(0xFF6D28D9)
+        entry.kind == ScriptEntryKind.BOX -> Color(0xFFE0F2FE) to Color(0xFF0369A1)
+        entry.kind == ScriptEntryKind.OUTSIDE -> Color(0xFFFEF3C7) to Color(0xFFB45309)
+        entry.kind == ScriptEntryKind.SMALL -> Color(0xFFFCE7F3) to Color(0xFFBE185D)
+        else -> Color(0xFFE0E8FF) to InkoraBlue
+    }
+    Surface(color = bg, shape = RoundedCornerShape(6.dp)) {
+        Text(
+            text = entry.displayBadge,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = fg,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            maxLines = 1
+        )
     }
 }
 
