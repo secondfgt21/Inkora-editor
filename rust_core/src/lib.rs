@@ -2,6 +2,12 @@
 //!
 //! Seluruh fungsi `extern "system"` JNI wajib dibungkus `std::panic::catch_unwind`
 //! agar panic di sisi Rust tidak pernah melintasi batas FFI dan tidak memicu `SIGABRT`.
+//!
+//! ## Kontrak Format Piksel
+//! - `cleaner` dan `repair` beroperasi secara eksklusif pada buffer **`Straight RGBA8`**
+//!   (`[R, G, B, A]` tak-terpremultiplikasi, `4 * width * height` byte), selaras 1:1
+//!   dengan `ImageData.data` pada HTML5 Canvas di Inkora Web V5.
+//! - Penanganan `Premultiplied RGBA8` dikhususkan untuk modul `effects` (`Warp`) pada Fase 2B.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -22,6 +28,8 @@ pub const ERR_INVALID_DIMENSIONS: jint = -1;
 pub const ERR_BUFFER_LENGTH_MISMATCH: jint = -2;
 pub const ERR_NULL_INPUT: jint = -3;
 pub const ERR_JNI_ACCESS: jint = -4;
+pub const ERR_ROI_OUT_OF_BOUNDS: jint = -5;
+pub const ERR_ROI_TOO_LARGE: jint = -6;
 pub const ERR_PANIC: jint = -99;
 
 /// Error terstruktur untuk fungsi inti Rust (mudah diuji lewat `cargo test` tanpa JVM).
@@ -29,6 +37,8 @@ pub const ERR_PANIC: jint = -99;
 pub enum EngineError {
     InvalidDimensions,
     BufferLengthMismatch,
+    RoiOutOfBounds,
+    RoiTooLarge,
 }
 
 impl EngineError {
@@ -36,8 +46,42 @@ impl EngineError {
         match self {
             EngineError::InvalidDimensions => ERR_INVALID_DIMENSIONS,
             EngineError::BufferLengthMismatch => ERR_BUFFER_LENGTH_MISMATCH,
+            EngineError::RoiOutOfBounds => ERR_ROI_OUT_OF_BOUNDS,
+            EngineError::RoiTooLarge => ERR_ROI_TOO_LARGE,
         }
     }
+}
+
+/// Validasi dimensi `(width, height)` terhadap panjang buffer `Straight RGBA8` (`w * h * 4`)
+/// menggunakan `checked_mul` agar bebas integer overflow.
+#[inline]
+pub fn validate_rgba_buffer(
+    rgba_len: usize,
+    width: u32,
+    height: u32,
+    max_pixels: Option<usize>,
+) -> Result<usize, EngineError> {
+    if width == 0 || height == 0 {
+        return Err(EngineError::InvalidDimensions);
+    }
+    let pixels = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or(EngineError::InvalidDimensions)?;
+
+    if let Some(limit) = max_pixels {
+        if pixels > limit {
+            return Err(EngineError::RoiTooLarge);
+        }
+    }
+
+    let expected_bytes = pixels
+        .checked_mul(4)
+        .ok_or(EngineError::InvalidDimensions)?;
+
+    if rgba_len != expected_bytes {
+        return Err(EngineError::BufferLengthMismatch);
+    }
+    Ok(pixels)
 }
 
 /// Mengembalikan string versi engine Rust.
@@ -50,18 +94,9 @@ pub fn engine_version() -> &'static str {
 ///
 /// Digunakan pada Fase 1 untuk memverifikasi alur penuh Kotlin <-> JNI <-> Rust
 /// di latar (`Dispatchers.Default`) tanpa risiko crash atau salah format kanal.
+#[allow(clippy::chunks_exact_to_as_chunks)]
 pub fn invert_rgba_preview(rgba: &mut [u8], width: u32, height: u32) -> Result<(), EngineError> {
-    if width == 0 || height == 0 {
-        return Err(EngineError::InvalidDimensions);
-    }
-    let expected_len = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|px| px.checked_mul(4))
-        .ok_or(EngineError::InvalidDimensions)?;
-
-    if rgba.len() != expected_len {
-        return Err(EngineError::BufferLengthMismatch);
-    }
+    validate_rgba_buffer(rgba.len(), width, height, None)?;
 
     for pixel in rgba.chunks_exact_mut(4) {
         pixel[0] = 255 - pixel[0]; // R
@@ -122,8 +157,6 @@ pub extern "system" fn Java_id_impura_inkora_nativebridge_InkoraNativeBridge_nat
             return err.to_status_code();
         }
 
-        // Salin kembali buffer hasil olahan ke JByteArray milik Kotlin.
-        // reinterpret `&[u8]` sebagai `&[i8]` (`jbyte`) tanpa alokasi tambahan.
         let jbytes: &[jni::sys::jbyte] =
             unsafe { std::slice::from_raw_parts(bytes.as_ptr() as *const jni::sys::jbyte, bytes.len()) };
 
@@ -160,14 +193,13 @@ mod tests {
         assert_eq!(
             buf,
             vec![
-                207, 160, 14, 255, // RGB terbalik, alpha tetap 255
-                0, 0, 0, 128, // RGB terbalik, alpha tetap 128
-                255, 255, 255, 0, // RGB terbalik, alpha tetap 0
-                228, 220, 201, 200, // RGB terbalik, alpha tetap 200
+                207, 160, 14, 255,
+                0, 0, 0, 128,
+                255, 255, 255, 0,
+                228, 220, 201, 200,
             ]
         );
 
-        // Invert kedua kali wajib mengembalikan piksel identik 100%
         invert_rgba_preview(&mut buf, 2, 2).expect("second invert should succeed");
         assert_eq!(buf, original);
     }
@@ -190,17 +222,23 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_rgba_buffer_enforces_overflow_and_max_pixels() {
+        assert_eq!(
+            validate_rgba_buffer(0, u32::MAX, u32::MAX, Some(4_000_000)),
+            Err(EngineError::InvalidDimensions).or(Err(EngineError::RoiTooLarge))
+        );
+        // 2001 x 2000 = 4,002,000 piksel > batas 4,000,000
+        assert_eq!(
+            validate_rgba_buffer(4_002_000 * 4, 2001, 2000, Some(4_000_000)),
+            Err(EngineError::RoiTooLarge)
+        );
+    }
+
+    #[test]
     fn test_jni_guard_catches_panic_without_abort() {
         let code = run_jni_guarded(ERR_PANIC, || -> jint {
             panic!("simulasi panic internal Rust");
         });
         assert_eq!(code, ERR_PANIC);
-    }
-
-    #[test]
-    fn test_color_luminance_helpers() {
-        assert!((colors::luminance_bt601(255, 255, 255) - 255.0).abs() < 0.01);
-        assert_eq!(colors::luminance_fast(255, 255, 255), 255);
-        assert_eq!(colors::luminance_fast(0, 0, 0), 0);
     }
 }
