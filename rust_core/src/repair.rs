@@ -1055,6 +1055,20 @@ pub fn repair_roi_with_alpha_mask(
     roi_h: u32,
     options: &RepairOptions,
 ) -> Result<usize, EngineError> {
+    repair_roi_with_alpha_mask_cancellable(roi_rgba, mask_alpha, roi_w, roi_h, options, None)
+}
+
+/// Varian [`repair_roi_with_alpha_mask`] dengan dukungan pembatalan kooperatif (`AtomicBool`).
+/// Jika dibatalkan sebelum selesai, `roi_rgba` tidak dimutasi sebagian (`Err(EngineError::Cancelled)`).
+pub fn repair_roi_with_alpha_mask_cancellable(
+    roi_rgba: &mut [u8],
+    mask_alpha: &[u8],
+    roi_w: u32,
+    roi_h: u32,
+    options: &RepairOptions,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<usize, EngineError> {
+    crate::batch::check_cancel(cancel)?;
     let cap = options.max_roi_pixels.min(MAX_REPAIR_ROI_PIXELS);
     let n = validate_rgba_buffer(roi_rgba.len(), roi_w, roi_h, Some(cap))?;
     if mask_alpha.len() != n {
@@ -1184,20 +1198,34 @@ pub fn repair_roi_with_alpha_mask(
     }
 
     let order = &q[..tail];
+    crate::batch::check_cancel(cancel)?;
     let mut buf: Vec<f32> = roi_rgba.iter().map(|&b| b as f32).collect();
     harmonic(&mut buf, &todo, w, h, order);
+    crate::batch::check_cancel(cancel)?;
+
+    let mut work = if cancel.is_some() {
+        roi_rgba.to_vec()
+    } else {
+        Vec::new()
+    };
+    let target: &mut [u8] = if cancel.is_some() {
+        &mut work
+    } else {
+        roi_rgba
+    };
 
     for &p in order {
         let base = p * 4;
         for k in 0..4 {
-            roi_rgba[base + k] = f32_to_u8_clamped(buf[base + k]);
+            target[base + k] = f32_to_u8_clamped(buf[base + k]);
         }
     }
 
     let detail = options.method == RepairMethod::Auto && has_detail(&todo, &light, w, h, order);
+    crate::batch::check_cancel(cancel)?;
     if options.method == RepairMethod::Texture || detail {
         texture_fill(
-            roi_rgba,
+            target,
             w,
             h,
             &todo,
@@ -1206,10 +1234,11 @@ pub fn repair_roi_with_alpha_mask(
             &buf,
             options.method,
         );
+        crate::batch::check_cancel(cancel)?;
     }
     if options.method == RepairMethod::Line || options.method == RepairMethod::Auto {
         bridge(
-            roi_rgba,
+            target,
             w,
             h,
             &todo,
@@ -1217,6 +1246,11 @@ pub fn repair_roi_with_alpha_mask(
             order,
             options.method == RepairMethod::Line,
         );
+        crate::batch::check_cancel(cancel)?;
+    }
+
+    if cancel.is_some() {
+        roi_rgba.copy_from_slice(&work);
     }
 
     Ok(count)
@@ -1231,6 +1265,19 @@ pub fn repair_roi_rgba_in_place(
     roi_h: u32,
     options: &RepairOptions,
 ) -> Result<usize, EngineError> {
+    repair_roi_rgba_in_place_cancellable(roi_rgba, mask_rgba, roi_w, roi_h, options, None)
+}
+
+/// Varian [`repair_roi_rgba_in_place`] dengan dukungan pembatalan kooperatif (`AtomicBool`).
+pub fn repair_roi_rgba_in_place_cancellable(
+    roi_rgba: &mut [u8],
+    mask_rgba: &[u8],
+    roi_w: u32,
+    roi_h: u32,
+    options: &RepairOptions,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<usize, EngineError> {
+    crate::batch::check_cancel(cancel)?;
     let cap = options.max_roi_pixels.min(MAX_REPAIR_ROI_PIXELS);
     let n = validate_rgba_buffer(roi_rgba.len(), roi_w, roi_h, Some(cap))?;
     if mask_rgba.len() != n * 4 {
@@ -1240,7 +1287,7 @@ pub fn repair_roi_rgba_in_place(
     for i in 0..n {
         alpha[i] = mask_rgba[i * 4 + 3];
     }
-    repair_roi_with_alpha_mask(roi_rgba, &alpha, roi_w, roi_h, options)
+    repair_roi_with_alpha_mask_cancellable(roi_rgba, &alpha, roi_w, roi_h, options, cancel)
 }
 
 /// Menjalankan Smart Repair pada sub-kotak `roi` dari gambar halaman penuh `Straight RGBA8`,
@@ -1253,6 +1300,28 @@ pub fn repair_subrect_in_full_image(
     roi: RoiRect,
     options: &RepairOptions,
 ) -> Result<RepairResult, EngineError> {
+    repair_subrect_in_full_image_cancellable(
+        full_rgba,
+        full_mask_rgba,
+        full_w,
+        full_h,
+        roi,
+        options,
+        None,
+    )
+}
+
+/// Varian [`repair_subrect_in_full_image`] dengan dukungan pembatalan kooperatif (`AtomicBool`).
+pub fn repair_subrect_in_full_image_cancellable(
+    full_rgba: &mut [u8],
+    full_mask_rgba: &[u8],
+    full_w: u32,
+    full_h: u32,
+    roi: RoiRect,
+    options: &RepairOptions,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<RepairResult, EngineError> {
+    crate::batch::check_cancel(cancel)?;
     let full_n = validate_rgba_buffer(full_rgba.len(), full_w, full_h, None)?;
     if full_mask_rgba.len() != full_n * 4 {
         return Err(EngineError::BufferLengthMismatch);
@@ -1294,7 +1363,14 @@ pub fn repair_subrect_in_full_image(
         local_opts.reference_canvas_width = Some(full_w);
     }
 
-    let repaired = repair_roi_with_alpha_mask(&mut crop_rgba, &crop_alpha, roi.w, roi.h, &local_opts)?;
+    let repaired = repair_roi_with_alpha_mask_cancellable(
+        &mut crop_rgba,
+        &crop_alpha,
+        roi.w,
+        roi.h,
+        &local_opts,
+        cancel,
+    )?;
     if repaired > 0 {
         for ry in 0..rh {
             let src_px = ry * rw;

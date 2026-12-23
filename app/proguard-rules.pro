@@ -3,4 +3,11 @@
     native <methods>;
 }
 
+# Pertahankan jembatan JNI beserta seluruh DTO, enum, dan parser hasil native.
 -keep class id.impura.inkora.nativebridge.** { *; }
+
+# Pertahankan buffer piksel dan DTO engine yang berinteraksi langsung dengan JNI.
+-keep class id.impura.inkora.engine.RgbaBuffer { *; }
+-keep class id.impura.inkora.engine.PremultipliedRgbaBuffer { *; }
+-keep class id.impura.inkora.engine.WarpRenderResult { *; }
+-keep class id.impura.inkora.engine.AutoInkMaskOutput { *; }
