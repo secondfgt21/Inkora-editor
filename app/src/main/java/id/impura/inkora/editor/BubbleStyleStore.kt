@@ -17,6 +17,7 @@ data class BubbleStyleData(
     val bold: Boolean = false,
     val italic: Boolean = false,
     val underline: Boolean = false,
+    val allCaps: Boolean = false,
     val leading: Int = 116,
     val tracking: Int = 0,
     val align: TextAlignMode = TextAlignMode.CENTER,
@@ -56,6 +57,7 @@ data class BubbleStyleData(
             bold = bold,
             italic = italic,
             underline = underline,
+            allCaps = allCaps,
             leading = leading,
             tracking = tracking,
             align = align,
@@ -93,6 +95,7 @@ data class BubbleStyleData(
             bold = l.bold,
             italic = l.italic,
             underline = l.underline,
+            allCaps = l.allCaps,
             leading = l.leading.coerceIn(50, 350),
             tracking = l.tracking.coerceIn(-30, 150),
             align = l.align,
@@ -142,7 +145,7 @@ class BubbleStyleStore(
         const val MAX_IMPORT_BYTES: Int = 1_000_000
 
         private val hexRegex = Regex("""^#[0-9a-fA-F]{6}$""")
-        private val fontRegex = Regex("""^[\p{L}\p{N} _-]{1,120}$""")
+        private val fontRegex = Regex("""^[\p{L}\p{N} ._'-]{1,120}$""")
 
         fun kindLabelIndonesian(kind: BubbleKind): String = when (kind) {
             BubbleKind.DIALOG -> "Dialog"
@@ -263,6 +266,45 @@ class BubbleStyleStore(
         totalImported
     }
 
+    /**
+     * Menggabungkan paket preset bawaan (mis. `ainz-styles.json`) secara **aman & idempoten**:
+     * - Tidak menimpa atau menghapus preset pribadi pengguna.
+     * - Tidak menggeser Gaya Utama (indeks 0) yang sudah dimiliki pengguna pada suatu [BubbleKind].
+     * - Hanya menambahkan preset yang namanya belum ada; mengembalikan jumlah preset baru yang ditambahkan.
+     */
+    fun mergePresetPack(rawJson: String): Result<Int> = runCatching {
+        if (rawJson.length > MAX_IMPORT_BYTES) {
+            error("Ukuran berkas preset terlalu besar (maks 1 MB).")
+        }
+        val root = NativeJsonParser.parseObject(rawJson)
+        val version = (root["inkoraStyles"] as? Number)?.toInt()
+        if (version != FORMAT_VERSION) {
+            error("Format paket preset bukan inkoraStyles: 1.")
+        }
+        @Suppress("UNCHECKED_CAST")
+        val rawBook = root["book"] as? Map<String, Any?>
+            ?: error("Struktur book tidak ditemukan.")
+        val incoming = parseBookMap(rawBook)
+        var addedCount = 0
+        for (kind in BubbleKind.entries) {
+            val inc = incoming[kind].orEmpty()
+            if (inc.isEmpty()) continue
+            val list = book.getOrPut(kind) { ArrayList() }
+            val existingNames = list.map { it.name }.toHashSet()
+            for (entry in inc) {
+                if (entry.name !in existingNames && list.size < MAX_PRESETS_PER_KIND) {
+                    list.add(entry)
+                    existingNames.add(entry.name)
+                    addedCount++
+                }
+            }
+        }
+        if (addedCount > 0) {
+            persistToDisk()
+        }
+        addedCount
+    }
+
     private fun loadFromDisk() {
         val file = storageFile ?: return
         if (!file.isFile) return
@@ -339,6 +381,7 @@ class BubbleStyleStore(
             bold = bool("bold", false),
             italic = bool("italic", false),
             underline = bool("underline", false),
+            allCaps = bool("allCaps", false),
             leading = num("leading", 116.0).toInt().coerceIn(50, 350),
             tracking = num("tracking", 0.0).toInt().coerceIn(-30, 150),
             align = align,
@@ -378,6 +421,7 @@ class BubbleStyleStore(
             .append("\"bold\":").append(s.bold).append(',')
             .append("\"italic\":").append(s.italic).append(',')
             .append("\"underline\":").append(s.underline).append(',')
+            .append("\"allCaps\":").append(s.allCaps).append(',')
             .append("\"leading\":").append(s.leading).append(',')
             .append("\"tracking\":").append(s.tracking).append(',')
             .append("\"align\":\"").append(alignStr).append("\",")

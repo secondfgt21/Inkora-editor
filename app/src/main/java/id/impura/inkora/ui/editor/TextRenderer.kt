@@ -44,7 +44,17 @@ class TextRenderer(
 ) {
     private val measurer = AndroidTextMeasurer(fontManager)
 
-    fun measureLayout(layer: TextLayer): OpticalLayoutResult = TypesetEngine.layout(layer, measurer)
+    private fun applyCaps(layer: TextLayer): TextLayer =
+        if (layer.allCaps) {
+            layer.copy(
+                text = layer.text.uppercase(),
+                rows = layer.rows?.map { it.uppercase() }
+            )
+        } else {
+            layer
+        }
+
+    fun measureLayout(layer: TextLayer): OpticalLayoutResult = TypesetEngine.layout(applyCaps(layer), measurer)
 
     /** Hitung kotak `Warp.box(l, h)` dan 4 titik sudut lokal `Warp.corners(l, h)`. */
     fun warpBoxSize(layer: TextLayer, contentHeight: Double): Pair<Double, Double> {
@@ -65,8 +75,9 @@ class TextRenderer(
     /** Merender [layer] (termasuk `Warp` Rust bila aktif) di luar main thread. */
     suspend fun renderLayer(layer: TextLayer): RenderedTextBitmap? {
         if (!layer.visible || layer.text.isEmpty()) return null
-        val opt = measureLayout(layer)
-        val strokePx = if (layer.stroke) layer.strokeSize.toDouble() else 0.0
+        val effective = applyCaps(layer)
+        val opt = TypesetEngine.layout(effective, measurer)
+        val strokePx = if (effective.stroke) effective.strokeSize.toDouble() else 0.0
 
         if (layer.hasWarpOrQuad) {
             val planRes = engine.planWarp(

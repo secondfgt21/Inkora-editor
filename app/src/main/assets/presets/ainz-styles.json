@@ -1,0 +1,281 @@
+{
+  "inkoraStyles": 1,
+  "book": {
+    "dialog": [
+      {
+        "name": "Biasa - CCMightymouth Regular",
+        "style": {
+          "font": "CCMightyMouth Regular.otf",
+          "size": 22,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 110,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 3,
+          "strokeColor": "#FFFFFF"
+        }
+      },
+      {
+        "name": "Teriak - CCSezYou",
+        "style": {
+          "font": "Sez-You-Regular.otf",
+          "size": 35,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 110,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 3,
+          "strokeColor": "#FFFFFF"
+        }
+      },
+      {
+        "name": "ST - Hand Of Sean",
+        "style": {
+          "font": "Hand Of Sean Regular.ttf",
+          "size": 30,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 130,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 3,
+          "strokeColor": "#FFFFFF"
+        }
+      },
+      {
+        "name": "Other 2 - DK Downward Fall",
+        "style": {
+          "font": "DK Downward Fall.otf",
+          "size": 25,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 110,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 3,
+          "strokeColor": "#FFFFFF"
+        }
+      },
+      {
+        "name": "Audio - CC Ultimatum",
+        "style": {
+          "font": "CCUltimatum Regular Italic.otf",
+          "size": 35,
+          "bold": false,
+          "italic": true,
+          "underline": false,
+          "allCaps": true,
+          "leading": 115,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": false,
+          "strokeSize": 0,
+          "strokeColor": "#FFFFFF"
+        }
+      },
+      {
+        "name": "Getar - CCPascualFerry",
+        "style": {
+          "font": "CCPascualFerry.otf",
+          "size": 35,
+          "bold": true,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 110,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": false,
+          "strokeSize": 0,
+          "strokeColor": "#FFFFFF"
+        }
+      },
+      {
+        "name": "Senang - Beatific Margella",
+        "style": {
+          "font": "Hand Of Sean Regular.ttf",
+          "size": 35,
+          "bold": true,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 110,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": false,
+          "strokeSize": 0,
+          "strokeColor": "#FFFFFF"
+        }
+      },
+      {
+        "name": "Ngeri - DK Boarding House III",
+        "style": {
+          "font": "DK Boarding House III.otf",
+          "size": 35,
+          "bold": false,
+          "italic": true,
+          "underline": false,
+          "allCaps": true,
+          "leading": 110,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": false,
+          "strokeSize": 0,
+          "strokeColor": "#FFFFFF"
+        }
+      }
+    ],
+    "thought": [
+      {
+        "name": "Dalam Hati - CCMightyMouth Italic",
+        "style": {
+          "font": "CCMightyMouth Regular.otf",
+          "size": 22,
+          "bold": false,
+          "italic": true,
+          "underline": false,
+          "allCaps": false,
+          "leading": 110,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 3,
+          "strokeColor": "#FFFFFF"
+        }
+      }
+    ],
+    "narration": [
+      {
+        "name": "Kotak - SS Rosehip reg",
+        "style": {
+          "font": "SS Rosehip.otf",
+          "size": 25,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 115,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 3,
+          "strokeColor": "#FFFFFF"
+        }
+      },
+      {
+        "name": "narasi - Orange Fizz",
+        "style": {
+          "font": "orangefizz.ttf",
+          "size": 45,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 120,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 3,
+          "strokeColor": "#FFFFFF"
+        }
+      }
+    ],
+    "system": [
+      {
+        "name": "Sistem - FriendorFoeTallBB",
+        "style": {
+          "font": "Friend Or Foe Tall.otf",
+          "size": 50,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "allCaps": true,
+          "leading": 90,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 3,
+          "strokeColor": "#FFFFFF"
+        }
+      }
+    ],
+    "sfx": [
+      {
+        "name": "SFX - Crudex",
+        "style": {
+          "font": "Crudex.ttf",
+          "size": 44,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 110,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 4,
+          "strokeColor": "#FFFFFF"
+        }
+      },
+      {
+        "name": "SFX - Arnold 2.1",
+        "style": {
+          "font": "Crudex.ttf",
+          "size": 25,
+          "bold": false,
+          "italic": false,
+          "underline": false,
+          "allCaps": false,
+          "leading": 110,
+          "tracking": 0,
+          "align": "center",
+          "opacity": 100,
+          "color": "#000000",
+          "stroke": true,
+          "strokeSize": 4,
+          "strokeColor": "#FFFFFF"
+        }
+      }
+    ]
+  }
+}

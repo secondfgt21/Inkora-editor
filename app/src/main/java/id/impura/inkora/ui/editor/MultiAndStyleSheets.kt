@@ -645,6 +645,7 @@ fun BubbleStylesSheet(
     onApplyStyleToLayer: (BubbleKind, BubbleStyleEntry) -> Unit,
     onSetPrimary: (BubbleKind, Int) -> Unit,
     onDeleteStyle: (BubbleKind, Int) -> Unit,
+    onReloadAinzPresets: () -> Unit,
     onImportStylesJson: () -> Unit,
     onExportStylesJson: () -> Unit,
     onDismiss: () -> Unit
@@ -731,6 +732,7 @@ fun BubbleStylesSheet(
             } else {
                 entries.forEachIndexed { idx, entry ->
                     val isPrimary = idx == 0
+                    val fontDisp = id.impura.inkora.editor.InkoraFontManager.displayLabel(entry.style.fontFamily)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (isPrimary) InkoraTint else InkoraShade,
@@ -755,7 +757,7 @@ fun BubbleStylesSheet(
                                     color = if (isPrimary) InkoraBlue else InkoraInk
                                 )
                                 Text(
-                                    text = "${entry.style.fontFamily} • ${entry.style.size} px • ${entry.style.flow.labelId}",
+                                    text = "$fontDisp • ${entry.style.size} px • ${entry.style.flow.labelId}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = InkoraMuted
                                 )
@@ -787,6 +789,12 @@ fun BubbleStylesSheet(
             }
 
             HorizontalDivider(color = InkoraBorder)
+
+            OutlinedButton(onClick = onReloadAinzPresets, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Muat Ulang Preset Ainz")
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = onImportStylesJson, modifier = Modifier.weight(1f)) {

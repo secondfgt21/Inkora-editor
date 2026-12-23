@@ -166,6 +166,7 @@ data class TextLayer(
     val bold: Boolean = false,
     val italic: Boolean = false,
     val underline: Boolean = false,
+    val allCaps: Boolean = false,
     val leading: Int = 116,
     val tracking: Int = 0,
     val align: TextAlignMode = TextAlignMode.CENTER,
@@ -214,6 +215,7 @@ data class TextLayer(
             bold == other.bold &&
             italic == other.italic &&
             underline == other.underline &&
+            allCaps == other.allCaps &&
             leading == other.leading &&
             tracking == other.tracking &&
             align == other.align &&
@@ -254,6 +256,7 @@ data class TextLayer(
         r = 31 * r + w.hashCode()
         r = 31 * r + fontFamily.hashCode()
         r = 31 * r + size
+        r = 31 * r + allCaps.hashCode()
         r = 31 * r + colorArgb
         r = 31 * r + flow.hashCode()
         r = 31 * r + rowCount
@@ -304,16 +307,33 @@ fun warpLabelIndonesian(kind: WarpKind): String = when (kind) {
     WarpKind.PINCH -> "Cekung"
 }
 
+/** Metadata font bawaan paket Ainz (file asset asli + nama sebutan UI + nama asli + alias TypeR/web). */
+data class AinzFontSpec(
+    val fileName: String,
+    val displayName: String,
+    val realName: String,
+    val aliases: List<String> = emptyList()
+) {
+    val assetPath: String get() = "fonts/$fileName"
+}
+
+/** Hasil resolusi font Ainz (menyertakan `forceItalic` khusus alias seperti `CCMightyMouth-Italic`). */
+data class ResolvedAinzFont(
+    val spec: AinzFontSpec,
+    val forceItalic: Boolean = false
+)
+
 /**
- * Pengelola 7 font lokal di `assets/fonts/` + font pengguna (`.ttf`/`.otf`) di `filesDir/fonts/`
+ * Pengelola 11 font Ainz + 7 font lokal Inkora di `assets/fonts/` + font pengguna (`.ttf`/`.otf`) di `filesDir/fonts/`
  * + fallback nama font desktop web dari [BundledFont.resolveWebSystemFallback].
  */
 class InkoraFontManager(private val context: Context) {
     private val cache = HashMap<String, Typeface>()
     private val userFontsDir: File = File(context.filesDir, "fonts").apply { mkdirs() }
 
-    /** Daftar nama keluarga font yang tersedia untuk picker UI. */
+    /** Daftar key/ID font yang tersedia untuk picker UI (11 font Ainz + 6 keluarga Inkora + font impor). */
     fun availableFamilies(): List<String> {
+        val ainz = AINZ_FONTS.map { it.fileName }
         val bundled = listOf(
             BundledFont.INKORA_COMIC.familyName,
             BundledFont.DM_SANS_REGULAR.familyName,
@@ -327,7 +347,7 @@ class InkoraFontManager(private val context: Context) {
             ?.map { it.nameWithoutExtension }
             ?.sorted()
             .orEmpty()
-        return (bundled + user).distinct()
+        return (ainz + bundled + user).distinct()
     }
 
     /** Menyimpan font `.ttf`/`.otf` pilihan pengguna ke `filesDir/fonts/` dan mengembalikan nama keluarganya. */
@@ -343,18 +363,26 @@ class InkoraFontManager(private val context: Context) {
         base
     }
 
-    /** Memuat [Typeface] dengan dukungan bold/italic, font lokal, font impor, dan fallback preset web. */
+    /** Memuat [Typeface] dengan dukungan bold/italic, 11 font Ainz + alias, 7 font Inkora, font impor, dan fallback web. */
     fun resolveTypeface(familyName: String, bold: Boolean, italic: Boolean): Typeface {
+        val ainzResolved = resolveAinzFont(familyName)
+        val effectiveItalic = italic || (ainzResolved?.forceItalic == true)
         val style = when {
-            bold && italic -> Typeface.BOLD_ITALIC
+            bold && effectiveItalic -> Typeface.BOLD_ITALIC
             bold -> Typeface.BOLD
-            italic -> Typeface.ITALIC
+            effectiveItalic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
         val key = "${familyName.trim().lowercase()}:$style"
         cache[key]?.let { return it }
 
-        val base = loadBaseTypeface(familyName, bold)
+        val base = if (ainzResolved != null) {
+            runCatching {
+                Typeface.createFromAsset(context.assets, ainzResolved.spec.assetPath)
+            }.getOrDefault(Typeface.SANS_SERIF)
+        } else {
+            loadBaseTypeface(familyName, bold)
+        }
         val styled = if (style == Typeface.NORMAL) base else Typeface.create(base, style)
         cache[key] = styled
         return styled
@@ -363,9 +391,10 @@ class InkoraFontManager(private val context: Context) {
     private fun loadBaseTypeface(familyName: String, preferBold: Boolean): Typeface {
         val normalized = familyName.trim()
 
-        // 1) Cocokkan 7 font bawaan di assets/fonts/
+        // 1) Cocokkan 7 font bawaan Inkora di assets/fonts/
         val matchingBundled = BundledFont.entries.filter {
-            it.familyName.equals(normalized, ignoreCase = true)
+            it.familyName.equals(normalized, ignoreCase = true) ||
+                it.fileName.equals(normalized, ignoreCase = true)
         }
         if (matchingBundled.isNotEmpty()) {
             val chosen = if (preferBold) {
@@ -380,7 +409,10 @@ class InkoraFontManager(private val context: Context) {
 
         // 2) Cocokkan font pengguna di filesDir/fonts/
         val userFile = userFontsDir.listFiles()?.firstOrNull {
-            it.isFile && it.nameWithoutExtension.equals(normalized, ignoreCase = true)
+            it.isFile && (
+                it.nameWithoutExtension.equals(normalized, ignoreCase = true) ||
+                    it.name.equals(normalized, ignoreCase = true)
+                )
         }
         if (userFile != null) {
             return runCatching { Typeface.createFromFile(userFile) }.getOrDefault(Typeface.SANS_SERIF)
@@ -393,5 +425,115 @@ class InkoraFontManager(private val context: Context) {
             BundledFont.Companion.SystemFallbackKind.MONOSPACE -> Typeface.MONOSPACE
             null -> Typeface.SANS_SERIF
         }
+    }
+
+    companion object {
+        val AINZ_FONTS: List<AinzFontSpec> = listOf(
+            AinzFontSpec(
+                fileName = "CCMightyMouth Regular.otf",
+                displayName = "Biasa",
+                realName = "CCMightyMouth Regular",
+                aliases = listOf("CCMightyMouth-Regular", "CCMightyMouth", "CCMightymouth Regular")
+            ),
+            AinzFontSpec(
+                fileName = "Sez-You-Regular.otf",
+                displayName = "Teriak",
+                realName = "CCSezYou",
+                aliases = listOf("CCSezYou", "Sez-You-Regular", "SezYouRegular")
+            ),
+            AinzFontSpec(
+                fileName = "SS Rosehip.otf",
+                displayName = "Kotak",
+                realName = "SS Rosehip",
+                aliases = listOf("SSRosehip-Regular", "SSRosehip", "SS Rosehip reg")
+            ),
+            AinzFontSpec(
+                fileName = "Friend Or Foe Tall.otf",
+                displayName = "Sistem",
+                realName = "FriendorFoeTallBB",
+                aliases = listOf("FriendorFoeTallBB", "Friend Or Foe Tall")
+            ),
+            AinzFontSpec(
+                fileName = "orangefizz.ttf",
+                displayName = "Narasi",
+                realName = "Orange Fizz",
+                aliases = listOf("OrangeFizz", "Orange Fizz")
+            ),
+            AinzFontSpec(
+                fileName = "Hand Of Sean Regular.ttf",
+                displayName = "ST",
+                realName = "Hand Of Sean",
+                aliases = listOf("Hand-Of-Sean", "Hand Of Sean", "HandOfSeanRegular", "Beatific Margella", "BeatificMargella")
+            ),
+            AinzFontSpec(
+                fileName = "DK Downward Fall.otf",
+                displayName = "Other 2",
+                realName = "DK Downward Fall",
+                aliases = listOf("DKDownwardFall", "DK Downward Fall")
+            ),
+            AinzFontSpec(
+                fileName = "CCUltimatum Regular Italic.otf",
+                displayName = "Audio",
+                realName = "CC Ultimatum Italic",
+                aliases = listOf("CCUltimatum-Italic", "CC Ultimatum", "CCUltimatumRegularItalic")
+            ),
+            AinzFontSpec(
+                fileName = "CCPascualFerry.otf",
+                displayName = "Getar",
+                realName = "CCPascualFerry",
+                aliases = listOf("CCPascualFerry")
+            ),
+            AinzFontSpec(
+                fileName = "DK Boarding House III.otf",
+                displayName = "Ngeri",
+                realName = "DK Boarding House III",
+                aliases = listOf("DKBoardingHouseIII-Regular", "DKBoardingHouseIII", "DK Boarding House III")
+            ),
+            AinzFontSpec(
+                fileName = "Crudex.ttf",
+                displayName = "SFX",
+                realName = "Crudex",
+                aliases = listOf("Crudex", "Arnold 2.1", "Arnold2.1")
+            )
+        )
+
+        private val normRegex = Regex("""[\s_-]+""")
+
+        fun normalizeKey(raw: String): String {
+            var s = raw.trim().lowercase()
+            if (s.endsWith(".otf")) s = s.removeSuffix(".otf")
+            else if (s.endsWith(".ttf")) s = s.removeSuffix(".ttf")
+            return normRegex.replace(s, "")
+        }
+
+        private val lookupByNorm: Map<String, ResolvedAinzFont> = buildMap {
+            for (spec in AINZ_FONTS) {
+                val resolved = ResolvedAinzFont(spec, forceItalic = false)
+                put(normalizeKey(spec.fileName), resolved)
+                put(normalizeKey(spec.displayName), resolved)
+                put(normalizeKey(spec.realName), resolved)
+                for (alias in spec.aliases) {
+                    put(normalizeKey(alias), resolved)
+                }
+            }
+            // Alias khusus CCMightyMouth-Italic -> CCMightyMouth Regular.otf dengan italic = true
+            val mighty = AINZ_FONTS.first { it.fileName == "CCMightyMouth Regular.otf" }
+            put(normalizeKey("CCMightyMouth-Italic"), ResolvedAinzFont(mighty, forceItalic = true))
+            put(normalizeKey("CCMightyMouth Italic"), ResolvedAinzFont(mighty, forceItalic = true))
+        }
+
+        /** Resolve key/nama file/alias/nama sebutan ke [ResolvedAinzFont], atau `null` bila bukan font Ainz. */
+        fun resolveAinzFont(rawKey: String): ResolvedAinzFont? {
+            if (rawKey.isBlank()) return null
+            return lookupByNorm[normalizeKey(rawKey)]
+        }
+
+        /** Mengembalikan nama sebutan singkat (mis. `"Biasa"`, `"Teriak"`, `"Kotak"`) untuk 11 font Ainz, atau nama normalnya. */
+        fun displayLabel(fontKey: String): String =
+            resolveAinzFont(fontKey)?.spec?.displayName ?: fontKey
+
+        /** Mengembalikan sublabel nama asli (mis. `"CCMightyMouth Regular"`) khusus 11 font Ainz, atau `null` untuk font lain. */
+        fun realNameSublabel(fontKey: String): String? =
+            resolveAinzFont(fontKey)?.spec?.realName
     }
 }

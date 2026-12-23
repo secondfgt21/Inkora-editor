@@ -258,6 +258,7 @@ object ProjectStorage {
         var bold = false
         var italic = false
         var underline = false
+        var allCaps = false
         var leading = 116
         var tracking = 0
         var align = TextAlignMode.CENTER
@@ -304,6 +305,7 @@ object ProjectStorage {
                     "bold" -> bold = reader.readBoolean()
                     "italic" -> italic = reader.readBoolean()
                     "underline" -> underline = reader.readBoolean()
+                    "allCaps" -> allCaps = reader.readBoolean()
                     "leading" -> leading = reader.readNumber().toInt().coerceIn(50, 350)
                     "tracking" -> tracking = reader.readNumber().toInt().coerceIn(-30, 150)
                     "align" -> align = when (reader.readNullableString()?.lowercase()) {
@@ -368,6 +370,7 @@ object ProjectStorage {
             bold = bold,
             italic = italic,
             underline = underline,
+            allCaps = allCaps,
             leading = leading,
             tracking = tracking,
             align = align,
@@ -602,7 +605,7 @@ object ProjectStorage {
         w.write(",\"x\":${l.x},\"y\":${l.y},\"w\":${l.w},\"font\":")
         writeJsonString(w, l.fontFamily)
         w.write(",\"size\":${l.size},\"preferredSize\":${l.preferredSize}")
-        w.write(",\"bold\":${l.bold},\"italic\":${l.italic},\"underline\":${l.underline}")
+        w.write(",\"bold\":${l.bold},\"italic\":${l.italic},\"underline\":${l.underline},\"allCaps\":${l.allCaps}")
         w.write(",\"leading\":${l.leading},\"tracking\":${l.tracking},\"align\":\"$alignStr\"")
         w.write(",\"opacity\":${l.opacity},\"color\":\"${argbToHex(l.colorArgb)}\"")
         w.write(",\"gradient\":${l.gradient},\"gradientTo\":\"${argbToHex(l.gradientToArgb)}\",\"gradientAngle\":${l.gradientAngle}")

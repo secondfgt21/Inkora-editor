@@ -295,6 +295,24 @@ fun EditorScreen(
         }
     }
 
+    // Muat paket 14 preset Ainz sekali saja secara otomatis tanpa menimpa preset pribadi pengguna
+    LaunchedEffect(styleStore) {
+        val prefs = context.getSharedPreferences("inkora_presets_prefs", android.content.Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("ainz_preset_v1_loaded", false)) {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.assets.open("presets/ainz-styles.json").bufferedReader().use { it.readText() }
+                }.mapCatching { raw ->
+                    styleStore.mergePresetPack(raw).getOrThrow()
+                }
+            }
+            if (loaded.isSuccess) {
+                prefs.edit().putBoolean("ainz_preset_v1_loaded", true).apply()
+                styleStoreRevision++
+            }
+        }
+    }
+
     // Cek pembaruan otomatis sekali secara senyap saat aplikasi dibuka (diam bila offline/timeout/up-to-date).
     LaunchedEffect(Unit) {
         when (val result = AppUpdater.checkForUpdate(context, manual = false)) {
@@ -2447,6 +2465,26 @@ fun EditorScreen(
                     showToast("Gaya dihapus.")
                 }
             },
+            onReloadAinzPresets = {
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.assets.open("presets/ainz-styles.json").bufferedReader().use { it.readText() }
+                        }.mapCatching { raw ->
+                            styleStore.mergePresetPack(raw).getOrThrow()
+                        }
+                    }
+                    res.onSuccess { added ->
+                        styleStoreRevision++
+                        showToast(
+                            if (added > 0) "Preset Ainz: $added gaya baru ditambahkan."
+                            else "Semua 14 preset Ainz sudah tersedia."
+                        )
+                    }.onFailure { err ->
+                        showToast("Gagal memuat preset Ainz: ${err.message ?: "berkas rusak"}")
+                    }
+                }
+            },
             onImportStylesJson = { stylesImportPicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
             onExportStylesJson = { stylesExportLauncher.launch("Inkora-Gaya.json") },
             onDismiss = { showStylesSheet = false }
@@ -2517,6 +2555,7 @@ fun EditorScreen(
             TextPropertiesSheetContent(
                 layer = selectedLayer,
                 fonts = availableFonts,
+                fontManager = fontManager,
                 onUpdate = { next, key, autoRefit -> applyLayerEdit(next, key, autoRefitIfBound = autoRefit) },
                 onReflow = { target ->
                     applyLayerEdit(TypesetEngine.reflow(target.copy(rows = null), measurer))
@@ -2607,12 +2646,15 @@ private fun BottomToolTab(
 private fun TextPropertiesSheetContent(
     layer: TextLayer,
     fonts: List<String>,
+    fontManager: InkoraFontManager,
     onUpdate: (TextLayer, coalesceKey: String?, autoRefit: Boolean) -> Unit,
     onReflow: (TextLayer) -> Unit,
     onOpenColorPicker: (ColorTarget) -> Unit,
     onImportFont: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val selectedFontLabel = InkoraFontManager.displayLabel(layer.fontFamily)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2646,7 +2688,18 @@ private fun TextPropertiesSheetContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Font", style = MaterialTheme.typography.labelLarge)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Font:", style = MaterialTheme.typography.labelLarge)
+                Surface(color = Color(0xFFE0E8FF), shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        text = selectedFontLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = InkoraBlue,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
             TextButton(onClick = onImportFont) { Text("+ Impor TTF/OTF") }
         }
         Row(
@@ -2654,11 +2707,50 @@ private fun TextPropertiesSheetContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             fonts.forEach { family ->
-                FilterChip(
-                    selected = layer.fontFamily.equals(family, ignoreCase = true),
-                    onClick = { onReflow(layer.copy(fontFamily = family)) },
-                    label = { Text(family) }
-                )
+                val active = layer.fontFamily.equals(family, ignoreCase = true) ||
+                    (InkoraFontManager.resolveAinzFont(layer.fontFamily)?.spec?.fileName == family)
+                val displayName = InkoraFontManager.displayLabel(family)
+                val realSublabel = InkoraFontManager.realNameSublabel(family)
+                val previewFontFamily = remember(family) {
+                    runCatching {
+                        androidx.compose.ui.text.font.FontFamily(
+                            fontManager.resolveTypeface(family, bold = false, italic = false)
+                        )
+                    }.getOrNull()
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (active) Color(0xFFE0E8FF) else Color.White,
+                    border = BorderStroke(
+                        width = if (active) 1.5.dp else 1.dp,
+                        color = if (active) InkoraBlue else Color(0xFFCBD5E1)
+                    ),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onReflow(layer.copy(fontFamily = family)) }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            text = displayName,
+                            fontFamily = previewFontFamily,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = if (active) InkoraBlue else InkoraInk,
+                            maxLines = 1
+                        )
+                        if (realSublabel != null) {
+                            Text(
+                                text = realSublabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InkoraMuted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -2670,7 +2762,9 @@ private fun TextPropertiesSheetContent(
         )
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2689,7 +2783,12 @@ private fun TextPropertiesSheetContent(
                 onClick = { onUpdate(layer.copy(underline = !layer.underline), null, false) },
                 label = { Icon(Icons.Default.FormatUnderlined, contentDescription = "Garis bawah", modifier = Modifier.size(18.dp)) }
             )
-            Spacer(Modifier.weight(1f))
+            FilterChip(
+                selected = layer.allCaps,
+                onClick = { onUpdate(layer.copy(allCaps = !layer.allCaps, rows = null), null, true) },
+                label = { Text("AA", fontWeight = FontWeight.Bold) }
+            )
+            Spacer(Modifier.width(4.dp))
             listOf(
                 TextAlignMode.LEFT to Icons.AutoMirrored.Filled.FormatAlignLeft,
                 TextAlignMode.CENTER to Icons.Default.FormatAlignCenter,
