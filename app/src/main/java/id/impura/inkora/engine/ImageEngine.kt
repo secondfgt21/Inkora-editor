@@ -290,4 +290,63 @@ interface ImageEngine {
         height: Int,
         jobs: List<BatchCleanJob>
     ): EngineResult<BatchCleanResult>
+
+    // Engine V2 — Panel Gradasi 2D, Smart+ Multi-Skala/Arah, Auto-Ink Lokal, Color-Key, Morfologi Masker
+    suspend fun cleanGradientPanel(
+        roiDirect: ByteBuffer,
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        protectFrame: Boolean = true,
+        maxIters: Int = 110
+    ): EngineResult<RepairRoiResult>
+
+    suspend fun smartRepairAdvanced(
+        roiDirect: ByteBuffer,
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        mode: RepairTargetMode = RepairTargetMode.ALL,
+        threshold: Float = 42f,
+        spread: Int = 0,
+        seal: Int = 5,
+        searchRadius: Int = 48,
+        directionAngleDeg: Float? = null,
+        featherPx: Int = 3,
+        protectFrame: Boolean = false,
+        refCanvasW: Int = 0
+    ): EngineResult<RepairRoiResult>
+
+    suspend fun extractAutoInkAdaptive(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer? = null,
+        roiW: Int,
+        roiH: Int,
+        windowRadius: Int = 12,
+        contrastThreshold: Float = 34f,
+        protectFrame: Boolean = true,
+        outMaskDirect: ByteBuffer
+    ): EngineResult<id.impura.inkora.nativebridge.MaskSelectionResult>
+
+    suspend fun extractColorKeyMask(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer? = null,
+        roiW: Int,
+        roiH: Int,
+        seedR: Int,
+        seedG: Int,
+        seedB: Int,
+        tolerance: Float = 0.18f,
+        edgeFeather: Int = 1,
+        expandAa: Boolean = true,
+        protectFrame: Boolean = true,
+        outMaskDirect: ByteBuffer
+    ): EngineResult<id.impura.inkora.nativebridge.MaskSelectionResult>
+
+    suspend fun morphMaskRgba(
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        deltaPx: Int
+    ): EngineResult<id.impura.inkora.nativebridge.MaskMorphResult>
 }

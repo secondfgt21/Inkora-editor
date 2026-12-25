@@ -23,6 +23,7 @@ pub mod bubbles;
 pub mod cleaner;
 pub mod colors;
 pub mod effects;
+pub mod panel_v2;
 pub mod repair;
 
 /// Kode status standar yang dikembalikan dari JNI ke Kotlin.
@@ -1027,6 +1028,286 @@ pub extern "system" fn Java_id_impura_inkora_nativebridge_InkoraNativeBridge_nat
             push_roi_opt(&mut out, summary.dirty_roi);
             out.push('}');
             Ok(out)
+        })()
+        .unwrap_or_else(status_json);
+
+        to_jstring(&env, &json)
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// JNI Engine V2 — Panel Gradasi 2D, Smart Repair Advanced, Auto-Ink Lokal, Color-Key, Morfologi
+// ---------------------------------------------------------------------------------------------
+
+/// JNI: Pembersihan Panel Gradasi 2D + *Protect Frame* (`panel_v2::clean_gradient_panel`).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_id_impura_inkora_nativebridge_InkoraNativeBridge_nativeCleanGradientPanel<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    roi_buf: JByteBuffer<'local>,
+    mask_buf: JByteBuffer<'local>,
+    roi_w: jint,
+    roi_h: jint,
+    protect_frame: jboolean,
+    max_iters: jint,
+    cancel_token: jlong,
+) -> jstring {
+    run_jni_guarded(std::ptr::null_mut(), || {
+        let json = (|| -> Result<String, jint> {
+            let (w, h, expected) = expected_rgba_bytes(roi_w, roi_h)?;
+            let roi = unsafe { direct_buffer_slice_mut(&env, &roi_buf, expected)? };
+            let mask = unsafe { direct_buffer_slice(&env, &mask_buf, expected)? };
+            let cancel_arc = if cancel_token > 0 {
+                batch::lookup_cancel_token(cancel_token as u64)
+            } else {
+                None
+            };
+            let iters_opt = if max_iters > 0 {
+                Some(max_iters as u32)
+            } else {
+                None
+            };
+            let repaired = panel_v2::clean_gradient_panel(
+                roi,
+                mask,
+                w,
+                h,
+                protect_frame == JNI_TRUE,
+                iters_opt,
+                cancel_arc.as_deref(),
+            )
+            .map_err(EngineError::to_status_code)?;
+            Ok(format!("{{\"status\":0,\"repairedPixels\":{repaired}}}"))
+        })()
+        .unwrap_or_else(status_json);
+
+        to_jstring(&env, &json)
+    })
+}
+
+/// JNI: Smart Repair Advanced (`Smart+`: multi-skala, radius lokal, directional inpaint, feather).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_id_impura_inkora_nativebridge_InkoraNativeBridge_nativeSmartRepairAdvanced<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    roi_buf: JByteBuffer<'local>,
+    mask_buf: JByteBuffer<'local>,
+    roi_w: jint,
+    roi_h: jint,
+    mode_code: jint,
+    threshold: jfloat,
+    spread: jint,
+    seal: jint,
+    search_radius: jint,
+    has_direction: jboolean,
+    direction_angle_deg: jfloat,
+    feather_px: jint,
+    protect_frame: jboolean,
+    ref_canvas_w: jint,
+    cancel_token: jlong,
+) -> jstring {
+    run_jni_guarded(std::ptr::null_mut(), || {
+        let json = (|| -> Result<String, jint> {
+            let (w, h, expected) = expected_rgba_bytes(roi_w, roi_h)?;
+            if spread < 0 || seal < 0 || search_radius <= 0 || feather_px < 0 || !threshold.is_finite() {
+                return Err(ERR_INVALID_PARAMETER);
+            }
+            let target_mode = repair_mode_from_code(mode_code)?;
+            let roi = unsafe { direct_buffer_slice_mut(&env, &roi_buf, expected)? };
+            let mask = unsafe { direct_buffer_slice(&env, &mask_buf, expected)? };
+            let cancel_arc = if cancel_token > 0 {
+                batch::lookup_cancel_token(cancel_token as u64)
+            } else {
+                None
+            };
+            let dir_opt = if has_direction == JNI_TRUE && direction_angle_deg.is_finite() {
+                Some(direction_angle_deg)
+            } else {
+                None
+            };
+            let opts = panel_v2::AdvancedRepairOptions {
+                target_mode,
+                threshold,
+                spread: spread as u32,
+                seal: seal as u32,
+                search_radius: search_radius as u32,
+                direction_angle_deg: dir_opt,
+                feather_px: feather_px as u32,
+                protect_frame: protect_frame == JNI_TRUE,
+                reference_canvas_width: if ref_canvas_w > 0 {
+                    Some(ref_canvas_w as u32)
+                } else {
+                    None
+                },
+            };
+            let repaired = panel_v2::smart_repair_advanced(
+                roi,
+                mask,
+                w,
+                h,
+                &opts,
+                cancel_arc.as_deref(),
+            )
+            .map_err(EngineError::to_status_code)?;
+            Ok(format!("{{\"status\":0,\"repairedPixels\":{repaired}}}"))
+        })()
+        .unwrap_or_else(status_json);
+
+        to_jstring(&env, &json)
+    })
+}
+
+/// JNI: `Auto Ink` Adaptif Lokal pada ROI (`panel_v2::extract_auto_ink_adaptive`).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_id_impura_inkora_nativebridge_InkoraNativeBridge_nativeExtractAutoInkAdaptive<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    roi_buf: JByteBuffer<'local>,
+    sel_mask_buf: JByteBuffer<'local>,
+    roi_w: jint,
+    roi_h: jint,
+    window_radius: jint,
+    contrast_threshold: jfloat,
+    protect_frame: jboolean,
+    out_mask_buf: JByteBuffer<'local>,
+    cancel_token: jlong,
+) -> jstring {
+    run_jni_guarded(std::ptr::null_mut(), || {
+        let json = (|| -> Result<String, jint> {
+            let (w, h, expected) = expected_rgba_bytes(roi_w, roi_h)?;
+            if window_radius <= 0 || !contrast_threshold.is_finite() {
+                return Err(ERR_INVALID_PARAMETER);
+            }
+            let roi = unsafe { direct_buffer_slice(&env, &roi_buf, expected)? };
+            let sel_opt = if sel_mask_buf.is_null() {
+                None
+            } else {
+                Some(unsafe { direct_buffer_slice(&env, &sel_mask_buf, expected)? })
+            };
+            let out_mask = unsafe { direct_buffer_slice_mut(&env, &out_mask_buf, expected)? };
+            let cancel_arc = if cancel_token > 0 {
+                batch::lookup_cancel_token(cancel_token as u64)
+            } else {
+                None
+            };
+            let selected = panel_v2::extract_auto_ink_adaptive(
+                roi,
+                sel_opt,
+                w,
+                h,
+                window_radius as u32,
+                contrast_threshold,
+                protect_frame == JNI_TRUE,
+                out_mask,
+                cancel_arc.as_deref(),
+            )
+            .map_err(EngineError::to_status_code)?;
+            Ok(format!("{{\"status\":0,\"selectedPixels\":{selected}}}"))
+        })()
+        .unwrap_or_else(status_json);
+
+        to_jstring(&env, &json)
+    })
+}
+
+/// JNI: *Color-Keyed Removal* (`panel_v2::extract_color_key_mask`).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_id_impura_inkora_nativebridge_InkoraNativeBridge_nativeExtractColorKeyMask<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    roi_buf: JByteBuffer<'local>,
+    sel_mask_buf: JByteBuffer<'local>,
+    roi_w: jint,
+    roi_h: jint,
+    seed_r: jint,
+    seed_g: jint,
+    seed_b: jint,
+    tolerance: jfloat,
+    edge_feather: jint,
+    expand_aa: jboolean,
+    protect_frame: jboolean,
+    out_mask_buf: JByteBuffer<'local>,
+    cancel_token: jlong,
+) -> jstring {
+    run_jni_guarded(std::ptr::null_mut(), || {
+        let json = (|| -> Result<String, jint> {
+            let (w, h, expected) = expected_rgba_bytes(roi_w, roi_h)?;
+            if !(0..=255).contains(&seed_r)
+                || !(0..=255).contains(&seed_g)
+                || !(0..=255).contains(&seed_b)
+                || !tolerance.is_finite()
+                || !(0..=2).contains(&edge_feather)
+            {
+                return Err(ERR_INVALID_PARAMETER);
+            }
+            let roi = unsafe { direct_buffer_slice(&env, &roi_buf, expected)? };
+            let sel_opt = if sel_mask_buf.is_null() {
+                None
+            } else {
+                Some(unsafe { direct_buffer_slice(&env, &sel_mask_buf, expected)? })
+            };
+            let out_mask = unsafe { direct_buffer_slice_mut(&env, &out_mask_buf, expected)? };
+            let cancel_arc = if cancel_token > 0 {
+                batch::lookup_cancel_token(cancel_token as u64)
+            } else {
+                None
+            };
+            let selected = panel_v2::extract_color_key_mask(
+                roi,
+                sel_opt,
+                w,
+                h,
+                [seed_r as u8, seed_g as u8, seed_b as u8],
+                tolerance,
+                edge_feather as u8,
+                expand_aa == JNI_TRUE,
+                protect_frame == JNI_TRUE,
+                out_mask,
+                cancel_arc.as_deref(),
+            )
+            .map_err(EngineError::to_status_code)?;
+            Ok(format!("{{\"status\":0,\"selectedPixels\":{selected}}}"))
+        })()
+        .unwrap_or_else(status_json);
+
+        to_jstring(&env, &json)
+    })
+}
+
+/// JNI: Morfologi cepat (`dilate` / `erode`) in-place pada buffer mask `Straight RGBA8`.
+#[no_mangle]
+pub extern "system" fn Java_id_impura_inkora_nativebridge_InkoraNativeBridge_nativeMorphMaskRgba<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    mask_buf: JByteBuffer<'local>,
+    roi_w: jint,
+    roi_h: jint,
+    delta_px: jint,
+) -> jstring {
+    run_jni_guarded(std::ptr::null_mut(), || {
+        let json = (|| -> Result<String, jint> {
+            let (w, h, expected) = expected_rgba_bytes(roi_w, roi_h)?;
+            if !(-4..=4).contains(&delta_px) {
+                return Err(ERR_INVALID_PARAMETER);
+            }
+            let mask = unsafe { direct_buffer_slice_mut(&env, &mask_buf, expected)? };
+            let active = panel_v2::morph_mask_rgba_in_place(mask, w, h, delta_px)
+                .map_err(EngineError::to_status_code)?;
+            Ok(format!("{{\"status\":0,\"activePixels\":{active}}}"))
         })()
         .unwrap_or_else(status_json);
 

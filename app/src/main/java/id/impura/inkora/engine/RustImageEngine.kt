@@ -235,6 +235,113 @@ class RustImageEngine(
         InkoraNativeBridge.safeBatchClean(pageDirect, width, height, jobs, token)
     }
 
+    override suspend fun cleanGradientPanel(
+        roiDirect: ByteBuffer,
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        protectFrame: Boolean,
+        maxIters: Int
+    ): EngineResult<RepairRoiResult> = withCancellableToken { token ->
+        InkoraNativeBridge.safeCleanGradientPanel(roiDirect, maskDirect, roiW, roiH, protectFrame, maxIters, token)
+    }
+
+    override suspend fun smartRepairAdvanced(
+        roiDirect: ByteBuffer,
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        mode: RepairTargetMode,
+        threshold: Float,
+        spread: Int,
+        seal: Int,
+        searchRadius: Int,
+        directionAngleDeg: Float?,
+        featherPx: Int,
+        protectFrame: Boolean,
+        refCanvasW: Int
+    ): EngineResult<RepairRoiResult> = withCancellableToken { token ->
+        InkoraNativeBridge.safeSmartRepairAdvanced(
+            roiDirect = roiDirect,
+            maskDirect = maskDirect,
+            roiW = roiW,
+            roiH = roiH,
+            mode = mode,
+            threshold = threshold,
+            spread = spread,
+            seal = seal,
+            searchRadius = searchRadius,
+            directionAngleDeg = directionAngleDeg,
+            featherPx = featherPx,
+            protectFrame = protectFrame,
+            refCanvasW = refCanvasW,
+            cancelToken = token
+        )
+    }
+
+    override suspend fun extractAutoInkAdaptive(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer?,
+        roiW: Int,
+        roiH: Int,
+        windowRadius: Int,
+        contrastThreshold: Float,
+        protectFrame: Boolean,
+        outMaskDirect: ByteBuffer
+    ): EngineResult<id.impura.inkora.nativebridge.MaskSelectionResult> = withCancellableToken { token ->
+        InkoraNativeBridge.safeExtractAutoInkAdaptive(
+            roiDirect = roiDirect,
+            selectionMaskDirect = selectionMaskDirect,
+            roiW = roiW,
+            roiH = roiH,
+            windowRadius = windowRadius,
+            contrastThreshold = contrastThreshold,
+            protectFrame = protectFrame,
+            outMaskDirect = outMaskDirect,
+            cancelToken = token
+        )
+    }
+
+    override suspend fun extractColorKeyMask(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer?,
+        roiW: Int,
+        roiH: Int,
+        seedR: Int,
+        seedG: Int,
+        seedB: Int,
+        tolerance: Float,
+        edgeFeather: Int,
+        expandAa: Boolean,
+        protectFrame: Boolean,
+        outMaskDirect: ByteBuffer
+    ): EngineResult<id.impura.inkora.nativebridge.MaskSelectionResult> = withCancellableToken { token ->
+        InkoraNativeBridge.safeExtractColorKeyMask(
+            roiDirect = roiDirect,
+            selectionMaskDirect = selectionMaskDirect,
+            roiW = roiW,
+            roiH = roiH,
+            seedR = seedR,
+            seedG = seedG,
+            seedB = seedB,
+            tolerance = tolerance,
+            edgeFeather = edgeFeather,
+            expandAa = expandAa,
+            protectFrame = protectFrame,
+            outMaskDirect = outMaskDirect,
+            cancelToken = token
+        )
+    }
+
+    override suspend fun morphMaskRgba(
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        deltaPx: Int
+    ): EngineResult<id.impura.inkora.nativebridge.MaskMorphResult> = withContext(computeDispatcher) {
+        InkoraNativeBridge.safeMorphMaskRgba(maskDirect, roiW, roiH, deltaPx)
+    }
+
     /**
      * Mengaitkan pembatalan `Job` coroutine Kotlin ke `CancelToken` Rust (`AtomicBool`),
      * lalu melepas token di blok `finally` agar bebas kebocoran memori.

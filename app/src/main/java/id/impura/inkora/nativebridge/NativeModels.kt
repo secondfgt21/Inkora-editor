@@ -195,6 +195,14 @@ data class BatchCleanResult(
     val dirtyRoi: RoiRectDto?
 )
 
+data class MaskSelectionResult(
+    val selectedPixels: Int
+)
+
+data class MaskMorphResult(
+    val activePixels: Int
+)
+
 /**
  * Parser JSON ringkas Kotlin murni (tanpa `org.json` Android) agar dapat diuji langsung
  * di unit test JVM lokal tanpa mock dan tetap tahan terhadap obfuskasi R8.
@@ -325,6 +333,16 @@ internal object NativeJsonParser {
                 patchCount = obj.intVal("patchCount", 0),
                 dirtyRoi = parseRoi(obj["dirtyRoi"])
             )
+        }
+
+    fun parseMaskSelection(json: String): EngineResult<MaskSelectionResult> =
+        parseWithStatus(json) { obj ->
+            MaskSelectionResult(selectedPixels = obj.intVal("selectedPixels", 0))
+        }
+
+    fun parseMaskMorph(json: String): EngineResult<MaskMorphResult> =
+        parseWithStatus(json) { obj ->
+            MaskMorphResult(activePixels = obj.intVal("activePixels", 0))
         }
 
     private inline fun <T> parseWithStatus(

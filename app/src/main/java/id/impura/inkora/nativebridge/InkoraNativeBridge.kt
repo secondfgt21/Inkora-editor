@@ -183,6 +183,78 @@ object InkoraNativeBridge {
     ): String?
 
     // -----------------------------------------------------------------------------------------
+    // Engine V2 — Panel Gradasi 2D, Smart+ Multi-Skala/Arah, Auto-Ink Lokal, Color-Key, Morfologi
+    // -----------------------------------------------------------------------------------------
+
+    @JvmStatic
+    external fun nativeCleanGradientPanel(
+        roiDirect: ByteBuffer,
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        protectFrame: Boolean,
+        maxIters: Int,
+        cancelToken: Long
+    ): String?
+
+    @JvmStatic
+    external fun nativeSmartRepairAdvanced(
+        roiDirect: ByteBuffer,
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        modeCode: Int,
+        threshold: Float,
+        spread: Int,
+        seal: Int,
+        searchRadius: Int,
+        hasDirection: Boolean,
+        directionAngleDeg: Float,
+        featherPx: Int,
+        protectFrame: Boolean,
+        refCanvasW: Int,
+        cancelToken: Long
+    ): String?
+
+    @JvmStatic
+    external fun nativeExtractAutoInkAdaptive(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer?,
+        roiW: Int,
+        roiH: Int,
+        windowRadius: Int,
+        contrastThreshold: Float,
+        protectFrame: Boolean,
+        outMaskDirect: ByteBuffer,
+        cancelToken: Long
+    ): String?
+
+    @JvmStatic
+    external fun nativeExtractColorKeyMask(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer?,
+        roiW: Int,
+        roiH: Int,
+        seedR: Int,
+        seedG: Int,
+        seedB: Int,
+        tolerance: Float,
+        edgeFeather: Int,
+        expandAa: Boolean,
+        protectFrame: Boolean,
+        outMaskDirect: ByteBuffer,
+        cancelToken: Long
+    ): String?
+
+    @JvmStatic
+    external fun nativeMorphMaskRgba(
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        deltaPx: Int
+    ): String?
+
+    // -----------------------------------------------------------------------------------------
     // Wrapper Kotlin aman
     // -----------------------------------------------------------------------------------------
 
@@ -408,6 +480,153 @@ object InkoraNativeBridge {
                 nativeBatchClean(pageDirect, width, height, types, params, cancelToken)
             },
             parser = NativeJsonParser::parseBatchClean
+        )
+    }
+
+    fun safeCleanGradientPanel(
+        roiDirect: ByteBuffer,
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        protectFrame: Boolean = true,
+        maxIters: Int = 110,
+        cancelToken: Long = 0L
+    ): EngineResult<RepairRoiResult> {
+        if (!isLibraryLoaded) return libraryNotLoadedFailure()
+        if (!roiDirect.isDirect || !maskDirect.isDirect) return nonDirectBufferFailure()
+        return callJson(
+            invoke = {
+                nativeCleanGradientPanel(roiDirect, maskDirect, roiW, roiH, protectFrame, maxIters, cancelToken)
+            },
+            parser = NativeJsonParser::parseRepairRoi
+        )
+    }
+
+    fun safeSmartRepairAdvanced(
+        roiDirect: ByteBuffer,
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        mode: RepairTargetMode = RepairTargetMode.ALL,
+        threshold: Float = 42f,
+        spread: Int = 0,
+        seal: Int = 5,
+        searchRadius: Int = 48,
+        directionAngleDeg: Float? = null,
+        featherPx: Int = 3,
+        protectFrame: Boolean = false,
+        refCanvasW: Int = 0,
+        cancelToken: Long = 0L
+    ): EngineResult<RepairRoiResult> {
+        if (!isLibraryLoaded) return libraryNotLoadedFailure()
+        if (!roiDirect.isDirect || !maskDirect.isDirect) return nonDirectBufferFailure()
+        return callJson(
+            invoke = {
+                nativeSmartRepairAdvanced(
+                    roiDirect = roiDirect,
+                    maskDirect = maskDirect,
+                    roiW = roiW,
+                    roiH = roiH,
+                    modeCode = mode.code,
+                    threshold = threshold,
+                    spread = spread,
+                    seal = seal,
+                    searchRadius = searchRadius,
+                    hasDirection = directionAngleDeg != null && directionAngleDeg.isFinite(),
+                    directionAngleDeg = directionAngleDeg ?: 0f,
+                    featherPx = featherPx,
+                    protectFrame = protectFrame,
+                    refCanvasW = refCanvasW,
+                    cancelToken = cancelToken
+                )
+            },
+            parser = NativeJsonParser::parseRepairRoi
+        )
+    }
+
+    fun safeExtractAutoInkAdaptive(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer?,
+        roiW: Int,
+        roiH: Int,
+        windowRadius: Int = 12,
+        contrastThreshold: Float = 34f,
+        protectFrame: Boolean = true,
+        outMaskDirect: ByteBuffer,
+        cancelToken: Long = 0L
+    ): EngineResult<MaskSelectionResult> {
+        if (!isLibraryLoaded) return libraryNotLoadedFailure()
+        if (!roiDirect.isDirect || !outMaskDirect.isDirect) return nonDirectBufferFailure()
+        if (selectionMaskDirect != null && !selectionMaskDirect.isDirect) return nonDirectBufferFailure()
+        return callJson(
+            invoke = {
+                nativeExtractAutoInkAdaptive(
+                    roiDirect,
+                    selectionMaskDirect,
+                    roiW,
+                    roiH,
+                    windowRadius,
+                    contrastThreshold,
+                    protectFrame,
+                    outMaskDirect,
+                    cancelToken
+                )
+            },
+            parser = NativeJsonParser::parseMaskSelection
+        )
+    }
+
+    fun safeExtractColorKeyMask(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer?,
+        roiW: Int,
+        roiH: Int,
+        seedR: Int,
+        seedG: Int,
+        seedB: Int,
+        tolerance: Float = 0.18f,
+        edgeFeather: Int = 1,
+        expandAa: Boolean = true,
+        protectFrame: Boolean = true,
+        outMaskDirect: ByteBuffer,
+        cancelToken: Long = 0L
+    ): EngineResult<MaskSelectionResult> {
+        if (!isLibraryLoaded) return libraryNotLoadedFailure()
+        if (!roiDirect.isDirect || !outMaskDirect.isDirect) return nonDirectBufferFailure()
+        if (selectionMaskDirect != null && !selectionMaskDirect.isDirect) return nonDirectBufferFailure()
+        return callJson(
+            invoke = {
+                nativeExtractColorKeyMask(
+                    roiDirect,
+                    selectionMaskDirect,
+                    roiW,
+                    roiH,
+                    seedR,
+                    seedG,
+                    seedB,
+                    tolerance,
+                    edgeFeather,
+                    expandAa,
+                    protectFrame,
+                    outMaskDirect,
+                    cancelToken
+                )
+            },
+            parser = NativeJsonParser::parseMaskSelection
+        )
+    }
+
+    fun safeMorphMaskRgba(
+        maskDirect: ByteBuffer,
+        roiW: Int,
+        roiH: Int,
+        deltaPx: Int
+    ): EngineResult<MaskMorphResult> {
+        if (!isLibraryLoaded) return libraryNotLoadedFailure()
+        if (!maskDirect.isDirect) return nonDirectBufferFailure()
+        return callJson(
+            invoke = { nativeMorphMaskRgba(maskDirect, roiW, roiH, deltaPx) },
+            parser = NativeJsonParser::parseMaskMorph
         )
     }
 
