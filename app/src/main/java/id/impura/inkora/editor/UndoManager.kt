@@ -69,7 +69,11 @@ data class UndoEntry(
     val afterSelectedId: String?,
     val roi: RoiPatch?,
     val beforePatchFile: File?,
-    val afterPatchFile: File?
+    val afterPatchFile: File?,
+    val beforePanels: List<PanelLayer> = emptyList(),
+    val beforeSelectedPanelId: String? = null,
+    val afterPanels: List<PanelLayer> = emptyList(),
+    val afterSelectedPanelId: String? = null
 ) {
     fun deleteTempFiles() {
         beforePatchFile?.let { runCatching { if (it.exists()) it.delete() } }
@@ -80,7 +84,9 @@ data class UndoEntry(
 data class UndoApplyResult(
     val layers: List<TextLayer>,
     val selectedLayerId: String?,
-    val rasterChanged: Boolean
+    val rasterChanged: Boolean,
+    val panels: List<PanelLayer> = emptyList(),
+    val selectedPanelId: String? = null
 )
 
 /**
@@ -128,7 +134,11 @@ class UndoManager<T>(
         beforeSelectedId: String?,
         afterLayers: List<TextLayer>,
         afterSelectedId: String?,
-        coalesceKey: String? = null
+        coalesceKey: String? = null,
+        beforePanels: List<PanelLayer> = emptyList(),
+        beforeSelectedPanelId: String? = null,
+        afterPanels: List<PanelLayer> = beforePanels,
+        afterSelectedPanelId: String? = beforeSelectedPanelId
     ) {
         val now = clockMs()
         clearRedo()
@@ -144,7 +154,9 @@ class UndoManager<T>(
                 last.copy(
                     timestampMs = now,
                     afterLayers = afterLayers,
-                    afterSelectedId = afterSelectedId
+                    afterSelectedId = afterSelectedId,
+                    afterPanels = afterPanels,
+                    afterSelectedPanelId = afterSelectedPanelId
                 )
             )
             return
@@ -159,7 +171,11 @@ class UndoManager<T>(
                 afterSelectedId = afterSelectedId,
                 roi = null,
                 beforePatchFile = null,
-                afterPatchFile = null
+                afterPatchFile = null,
+                beforePanels = beforePanels,
+                beforeSelectedPanelId = beforeSelectedPanelId,
+                afterPanels = afterPanels,
+                afterSelectedPanelId = afterSelectedPanelId
             )
         )
         pruneIfNeeded()
@@ -176,14 +192,18 @@ class UndoManager<T>(
         return clamped to beforeFile
     }
 
-    /** Menyelesaikan pencatatan operasi yang memutasi raster + opsional layer teks. */
+    /** Menyelesaikan pencatatan operasi yang memutasi raster + opsional layer teks/panel. */
     fun commitRasterChange(
         imageAfter: T,
         capturedBefore: Pair<RoiPatch, File>,
         beforeLayers: List<TextLayer>,
         beforeSelectedId: String?,
         afterLayers: List<TextLayer>,
-        afterSelectedId: String?
+        afterSelectedId: String?,
+        beforePanels: List<PanelLayer> = emptyList(),
+        beforeSelectedPanelId: String? = null,
+        afterPanels: List<PanelLayer> = beforePanels,
+        afterSelectedPanelId: String? = beforeSelectedPanelId
     ) {
         val (roi, beforeFile) = capturedBefore
         val afterFile = File(cacheDir, "undo_a_${UUID.randomUUID()}.patch")
@@ -199,7 +219,11 @@ class UndoManager<T>(
                 afterSelectedId = afterSelectedId,
                 roi = roi,
                 beforePatchFile = beforeFile,
-                afterPatchFile = afterFile
+                afterPatchFile = afterFile,
+                beforePanels = beforePanels,
+                beforeSelectedPanelId = beforeSelectedPanelId,
+                afterPanels = afterPanels,
+                afterSelectedPanelId = afterSelectedPanelId
             )
         )
         pruneIfNeeded()
@@ -212,7 +236,13 @@ class UndoManager<T>(
             storage.applyRoiPatch(image, entry.roi!!, entry.beforePatchFile!!)
         }
         redoStack.addLast(entry)
-        return UndoApplyResult(entry.beforeLayers, entry.beforeSelectedId, rasterChanged)
+        return UndoApplyResult(
+            layers = entry.beforeLayers,
+            selectedLayerId = entry.beforeSelectedId,
+            rasterChanged = rasterChanged,
+            panels = entry.beforePanels,
+            selectedPanelId = entry.beforeSelectedPanelId
+        )
     }
 
     fun redo(image: T): UndoApplyResult? {
@@ -222,7 +252,13 @@ class UndoManager<T>(
             storage.applyRoiPatch(image, entry.roi!!, entry.afterPatchFile!!)
         }
         undoStack.addLast(entry)
-        return UndoApplyResult(entry.afterLayers, entry.afterSelectedId, rasterChanged)
+        return UndoApplyResult(
+            layers = entry.afterLayers,
+            selectedLayerId = entry.afterSelectedId,
+            rasterChanged = rasterChanged,
+            panels = entry.afterPanels,
+            selectedPanelId = entry.afterSelectedPanelId
+        )
     }
 
     fun clear() {

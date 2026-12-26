@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import id.impura.inkora.editor.BrushMode
 import id.impura.inkora.editor.BrushSettings
+import id.impura.inkora.editor.CanvasPaintOps
 import id.impura.inkora.editor.CloneStampMath
 import id.impura.inkora.editor.EditorTool
 import id.impura.inkora.editor.LastRepairSnapshot
@@ -68,7 +69,10 @@ import id.impura.inkora.editor.LoupeSample
 import id.impura.inkora.editor.LoupeSampler
 import id.impura.inkora.editor.MultiPickMode
 import id.impura.inkora.editor.MultiSettings
+import id.impura.inkora.editor.PanelLayer
 import id.impura.inkora.editor.QueuedRegion
+import id.impura.inkora.editor.RepairDirectionLine
+import id.impura.inkora.editor.RepairEngineMode
 import id.impura.inkora.editor.RepairMaskHelper
 import id.impura.inkora.editor.RepairSelectionShape
 import id.impura.inkora.editor.RepairSettings
@@ -196,16 +200,26 @@ private enum class DragMode {
     MOVE_LAYER,
     RESIZE_WIDTH,
     ROTATE_LAYER,
-    QUAD_CORNER
+    QUAD_CORNER,
+    MOVE_PANEL,
+    RESIZE_PANEL
 }
 
+private data class LiveCloneGhost(
+    val centerX: Float,
+    val centerY: Float,
+    val sizePx: Int,
+    val image: ImageBitmap
+)
+
 /**
- * Kanvas 3 lapisan (`base`, `mask`, `ink`) di atas panggung `#EBEDF3` bertitik.
+ * Kanvas 4 lapisan (`base`, `panels`, `mask`, `ink`) di atas panggung `#EBEDF3` bertitik.
  *
  * Mendukung:
  * - Pinch-to-zoom & pan 2 jari dengan pembatalan instan goresan/aksi 1 jari begitu jari ke-2 menyentuh.
- * - `Bersih` (ketuk balon), `Pulihkan` (kuas/kotak seleksi + Auto Ink + *hold-to-peek*),
- *   `Kuas` (Cat solid & Kloning dengan crosshair sumber), `Pipet` (Loupe 11×11), `Teks`, & `Pilih`.
+ * - `Bersih` (ketuk balon), `Pulihkan` V2 (kuas/kotak seleksi + garis arah `Smart+` + Auto Ink + *hold-to-peek*),
+ *   `Kuas` (Cat solid & Kloning V2 dengan Ghost Preview + crosshair sumber), `Pipet` (Loupe 11×11),
+ *   `Rebuild Panel Sistem` (`PanelLayer` di bawah teks), `Teks`, & `Pilih`.
  */
 @Composable
 fun EditorCanvas(
@@ -219,11 +233,15 @@ fun EditorCanvas(
     layers: List<TextLayer>,
     renderedLayers: Map<String, RenderedTextBitmap>,
     selectedLayerId: String?,
+    panels: List<PanelLayer> = emptyList(),
+    renderedPanels: Map<String, RenderedPanelBitmap> = emptyMap(),
+    selectedPanelId: String? = null,
     activeTool: EditorTool,
     repairSettings: RepairSettings = RepairSettings(),
     autoInkPickMode: Boolean = false,
     brushSettings: BrushSettings = BrushSettings(),
     cloneSource: Pair<Float, Float>? = null,
+    cloneAlignedAnchor: Pair<Float, Float>? = null,
     pickingCloneSource: Boolean = false,
     multiRegions: List<QueuedRegion> = emptyList(),
     multiSettings: MultiSettings = MultiSettings(),
@@ -234,10 +252,14 @@ fun EditorCanvas(
     textRenderer: TextRenderer,
     onSelectLayer: (String?) -> Unit,
     onOpenLayerProperties: (String) -> Unit = {},
+    onSelectPanel: (String?) -> Unit = {},
+    onOpenPanelProperties: (String) -> Unit = {},
+    onUpdatePanelLive: (PanelLayer, coalesceKey: String) -> Unit = { _, _ -> },
     onCleanTap: (Double, Double) -> Unit,
     onAddTextTap: (Double, Double) -> Unit,
     onRepairStrokeFinished: (List<Pair<Float, Float>>) -> Unit = {},
     onRepairRectFinished: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    onRepairDirectionFinished: (RepairDirectionLine) -> Unit = {},
     onAutoInkTap: (Double, Double) -> Unit = { _, _ -> },
     onPickCloneSource: (Float, Float) -> Unit = { _, _ -> },
     onBrushStrokeFinished: (List<Pair<Float, Float>>) -> Unit = {},
@@ -275,10 +297,12 @@ fun EditorCanvas(
     var lastFittedH by remember { mutableIntStateOf(0) }
     var lastResetSignal by remember { mutableIntStateOf(resetZoomSignal) }
 
-    // Pratinjau sapuan / kotak / clone crosshair / pipet loupe in-flight (dibatalkan bersih saat 2 jari)
+    // Pratinjau sapuan / kotak / garis arah / clone ghost / crosshair / pipet loupe in-flight
     var liveStrokePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
     var liveRect by remember { mutableStateOf<Pair<Offset, Offset>?>(null) }
+    var liveDirectionLine by remember { mutableStateOf<RepairDirectionLine?>(null) }
     var liveCloneSourcePos by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var liveCloneGhost by remember { mutableStateOf<LiveCloneGhost?>(null) }
     var activeLoupeSample by remember { mutableStateOf<LoupeSample?>(null) }
     var activeLoupeScreenPos by remember { mutableStateOf(Offset.Zero) }
 
@@ -315,11 +339,14 @@ fun EditorCanvas(
     val latestLayers by rememberUpdatedState(layers)
     val latestRendered by rememberUpdatedState(renderedLayers)
     val latestSelectedId by rememberUpdatedState(selectedLayerId)
+    val latestPanels by rememberUpdatedState(panels)
+    val latestSelectedPanelId by rememberUpdatedState(selectedPanelId)
     val latestTool by rememberUpdatedState(activeTool)
     val latestRepairSettings by rememberUpdatedState(repairSettings)
     val latestAutoInkPick by rememberUpdatedState(autoInkPickMode)
     val latestBrushSettings by rememberUpdatedState(brushSettings)
     val latestCloneSource by rememberUpdatedState(cloneSource)
+    val latestCloneAnchor by rememberUpdatedState(cloneAlignedAnchor)
     val latestPickingClone by rememberUpdatedState(pickingCloneSource)
     val latestMultiSettings by rememberUpdatedState(multiSettings)
     val latestPreviewMode by rememberUpdatedState(previewMode)
@@ -328,10 +355,14 @@ fun EditorCanvas(
 
     val latestOnSelect by rememberUpdatedState(onSelectLayer)
     val latestOnOpenProperties by rememberUpdatedState(onOpenLayerProperties)
+    val latestOnSelectPanel by rememberUpdatedState(onSelectPanel)
+    val latestOnOpenPanelProperties by rememberUpdatedState(onOpenPanelProperties)
+    val latestOnUpdatePanel by rememberUpdatedState(onUpdatePanelLive)
     val latestOnClean by rememberUpdatedState(onCleanTap)
     val latestOnAddText by rememberUpdatedState(onAddTextTap)
     val latestOnRepairStroke by rememberUpdatedState(onRepairStrokeFinished)
     val latestOnRepairRect by rememberUpdatedState(onRepairRectFinished)
+    val latestOnRepairDirection by rememberUpdatedState(onRepairDirectionFinished)
     val latestOnAutoInk by rememberUpdatedState(onAutoInkTap)
     val latestOnPickClone by rememberUpdatedState(onPickCloneSource)
     val latestOnBrushStroke by rememberUpdatedState(onBrushStrokeFinished)
@@ -353,8 +384,31 @@ fun EditorCanvas(
     fun clearLivePreviews() {
         liveStrokePoints = emptyList()
         liveRect = null
+        liveDirectionLine = null
         liveCloneSourcePos = null
+        liveCloneGhost = null
         activeLoupeSample = null
+    }
+
+    fun updateLiveCloneGhost(cursorImg: Offset, anchorDst: Pair<Float, Float>) {
+        val cs = latestCloneSource ?: return
+        val bs = latestBrushSettings
+        val ghostBmp = CanvasPaintOps.buildCloneGhostBitmap(
+            sourceBitmap = latestBitmap,
+            cursorX = cursorImg.x,
+            cursorY = cursorImg.y,
+            dstOriginX = anchorDst.first,
+            dstOriginY = anchorDst.second,
+            srcOriginX = cs.first,
+            srcOriginY = cs.second,
+            settings = bs
+        ) ?: return
+        liveCloneGhost = LiveCloneGhost(
+            centerX = cursorImg.x,
+            centerY = cursorImg.y,
+            sizePx = ghostBmp.width,
+            image = ghostBmp.asImageBitmap()
+        )
     }
 
     Box(
@@ -364,8 +418,6 @@ fun EditorCanvas(
             .onSizeChanged { size ->
                 val newW = size.width.toFloat()
                 val newH = size.height.toFloat()
-                // Jika halaman sudah ter-fit dan tinggi/lebar viewport bergeser sedikit (mis. quick bar muncul/hilang),
-                // pertahankan posisi titik tengah gambar di layar tanpa mengubah zoom.
                 if (viewportW > 0f && viewportH > 0f &&
                     lastFittedPageId == pageId &&
                     lastFittedW == imgW &&
@@ -388,7 +440,9 @@ fun EditorCanvas(
                     var dragMode = DragMode.NONE
                     var quadCornerIdx = -1
                     var dragStartLayer: TextLayer? = null
+                    var dragStartPanel: PanelLayer? = null
                     var tappedAlreadySelectedId: String? = null
+                    var tappedAlreadySelectedPanelId: String? = null
                     var dragStartQuad: DoubleArray? = null
                     var dragBoxW = 1.0
                     var dragBoxH = 1.0
@@ -402,7 +456,6 @@ fun EditorCanvas(
 
                     val strokeBuf = ArrayList<Pair<Float, Float>>()
 
-                    // Inisialisasi mode khusus Fase 3B pada 1 jari (dilewati saat mode Geser sementara aktif)
                     if (panOnlyNow) {
                         // Hanya geser/scroll kanvas dengan 1 jari
                     } else if (toolNow == EditorTool.EYEDROPPER && inImageStart) {
@@ -413,7 +466,10 @@ fun EditorCanvas(
                             floor(startImg.y).toInt()
                         )
                     } else if (toolNow == EditorTool.REPAIR && !latestAutoInkPick) {
-                        if (latestRepairSettings.shape == RepairSelectionShape.BRUSH) {
+                        val rs = latestRepairSettings
+                        if (rs.engineMode == RepairEngineMode.SMART_PLUS && rs.directionPickMode) {
+                            liveDirectionLine = RepairDirectionLine(startImg.x, startImg.y, startImg.x, startImg.y)
+                        } else if (rs.shape == RepairSelectionShape.BRUSH) {
                             strokeBuf.add(startImg.x to startImg.y)
                             liveStrokePoints = strokeBuf.toList()
                         } else {
@@ -425,7 +481,29 @@ fun EditorCanvas(
                             strokeBuf.add(startImg.x to startImg.y)
                             liveStrokePoints = strokeBuf.toList()
                             if (latestBrushSettings.mode == BrushMode.CLONE) {
-                                liveCloneSourcePos = latestCloneSource
+                                val cs = latestCloneSource
+                                if (cs != null) {
+                                    val anchor = CloneStampMath.resolveAnchorDst(
+                                        latestBrushSettings.cloneAligned,
+                                        latestCloneAnchor,
+                                        startImg.x to startImg.y
+                                    )
+                                    liveCloneSourcePos = CloneStampMath.mapSourcePoint(
+                                        targetX = startImg.x,
+                                        targetY = startImg.y,
+                                        dstOriginX = anchor.first,
+                                        dstOriginY = anchor.second,
+                                        srcOriginX = cs.first,
+                                        srcOriginY = cs.second,
+                                        imgW = imgW,
+                                        imgH = imgH,
+                                        clampToBounds = true,
+                                        flipH = latestBrushSettings.cloneFlipH,
+                                        flipV = latestBrushSettings.cloneFlipV,
+                                        rotationDeg = latestBrushSettings.cloneRotationDeg
+                                    )
+                                    updateLiveCloneGhost(startImg, anchor)
+                                }
                             }
                         }
                     } else if (toolNow == EditorTool.MULTI && latestMultiSettings.pickMode != MultiPickMode.TAP) {
@@ -461,7 +539,7 @@ fun EditorCanvas(
                                     }
                                 }
                             } else {
-                                val halfW = (sel.w / 2.0).toFloat()
+                                val halfW = ((sel.w * sel.horizontalScale) / 2.0).toFloat()
                                 val halfH = (contentH / 2.0).toFloat()
                                 val resizeScreen = localToScreen(halfW + 8f, halfH + 8f)
                                 val rotateScreen = localToScreen(0f, -halfH - 36f / zoom)
@@ -480,11 +558,24 @@ fun EditorCanvas(
                             }
                         }
 
+                        // Cek handle resize PanelLayer terpilih bila tidak mengenai handle TextLayer
+                        val selPanel = latestPanels.firstOrNull { it.id == latestSelectedPanelId && it.visible }
+                        if (dragMode == DragMode.NONE && selPanel != null) {
+                            val resizePanelScreen = imageToScreen(
+                                (selPanel.x + selPanel.w * 0.5).toFloat() + 6f,
+                                (selPanel.y + selPanel.h * 0.5).toFloat() + 6f
+                            )
+                            if (hypot(startScreen.x - resizePanelScreen.x, startScreen.y - resizePanelScreen.y) <= HANDLE_HIT_RADIUS_PX) {
+                                dragMode = DragMode.RESIZE_PANEL
+                                dragStartPanel = selPanel
+                            }
+                        }
+
                         if (dragMode == DragMode.NONE) {
                             val hit = latestLayers.asReversed().firstOrNull { l ->
                                 if (!l.visible) return@firstOrNull false
                                 val rendered = latestRendered[l.id]
-                                val halfW = (l.w * 0.55).coerceAtLeast(24.0)
+                                val halfW = (l.w * l.horizontalScale * 0.55).coerceAtLeast(24.0)
                                 val halfH = ((rendered?.contentHeight ?: (l.size * 1.4)) * 0.65).coerceAtLeast(24.0)
                                 val dx = startImg.x - l.x
                                 val dy = startImg.y - l.y
@@ -496,10 +587,25 @@ fun EditorCanvas(
                             if (hit != null) {
                                 dragMode = DragMode.MOVE_LAYER
                                 dragStartLayer = hit
+                                latestOnSelectPanel(null)
                                 if (hit.id != latestSelectedId) {
                                     latestOnSelect(hit.id)
                                 } else {
                                     tappedAlreadySelectedId = hit.id
+                                }
+                            } else {
+                                val hitPanel = latestPanels.asReversed().firstOrNull { p ->
+                                    p.visible && p.containsPoint(startImg.x.toDouble(), startImg.y.toDouble())
+                                }
+                                if (hitPanel != null) {
+                                    dragMode = DragMode.MOVE_PANEL
+                                    dragStartPanel = hitPanel
+                                    latestOnSelect(null)
+                                    if (hitPanel.id != latestSelectedPanelId) {
+                                        latestOnSelectPanel(hitPanel.id)
+                                    } else {
+                                        tappedAlreadySelectedPanelId = hitPanel.id
+                                    }
                                 }
                             }
                         }
@@ -570,7 +676,10 @@ fun EditorCanvas(
                             }
                             EditorTool.REPAIR -> {
                                 if (!latestAutoInkPick) {
-                                    if (latestRepairSettings.shape == RepairSelectionShape.BRUSH) {
+                                    val rs = latestRepairSettings
+                                    if (rs.engineMode == RepairEngineMode.SMART_PLUS && rs.directionPickMode) {
+                                        liveDirectionLine = RepairDirectionLine(startImg.x, startImg.y, curImg.x, curImg.y)
+                                    } else if (rs.shape == RepairSelectionShape.BRUSH) {
                                         val last = strokeBuf.lastOrNull()
                                         if (last == null || hypot(curImg.x - last.first, curImg.y - last.second) >= 1.5f) {
                                             strokeBuf.add(curImg.x to curImg.y)
@@ -589,23 +698,36 @@ fun EditorCanvas(
                             EditorTool.BRUSH -> {
                                 if (!latestPickingClone && strokeBuf.isNotEmpty()) {
                                     val last = strokeBuf.last()
-                                    if (hypot(curImg.x - last.first, curImg.y - last.second) >= 1.5f) {
+                                    val distLast = hypot(curImg.x - last.first, curImg.y - last.second)
+                                    if (distLast >= 1.5f) {
                                         strokeBuf.add(curImg.x to curImg.y)
                                         liveStrokePoints = strokeBuf.toList()
                                         if (latestBrushSettings.mode == BrushMode.CLONE) {
                                             val cs = latestCloneSource
                                             if (cs != null) {
+                                                val anchor = CloneStampMath.resolveAnchorDst(
+                                                    latestBrushSettings.cloneAligned,
+                                                    latestCloneAnchor,
+                                                    startImg.x to startImg.y
+                                                )
                                                 liveCloneSourcePos = CloneStampMath.mapSourcePoint(
                                                     targetX = curImg.x,
                                                     targetY = curImg.y,
-                                                    dstOriginX = startImg.x,
-                                                    dstOriginY = startImg.y,
+                                                    dstOriginX = anchor.first,
+                                                    dstOriginY = anchor.second,
                                                     srcOriginX = cs.first,
                                                     srcOriginY = cs.second,
                                                     imgW = imgW,
                                                     imgH = imgH,
-                                                    clampToBounds = true
+                                                    clampToBounds = true,
+                                                    flipH = latestBrushSettings.cloneFlipH,
+                                                    flipV = latestBrushSettings.cloneFlipV,
+                                                    rotationDeg = latestBrushSettings.cloneRotationDeg
                                                 )
+                                                val prevGhost = liveCloneGhost
+                                                if (prevGhost == null || hypot(curImg.x - prevGhost.centerX, curImg.y - prevGhost.centerY) >= 2.5f) {
+                                                    updateLiveCloneGhost(curImg, anchor)
+                                                }
                                             }
                                         }
                                     }
@@ -619,6 +741,7 @@ fun EditorCanvas(
                             EditorTool.SELECT -> {
                                 if (movedBeyondSlop) {
                                     val orig = dragStartLayer
+                                    val origPanel = dragStartPanel
                                     if (orig != null && dragMode != DragMode.NONE) {
                                         val dxImg = (curScreen.x - startScreen.x) / zoom
                                         val dyImg = (curScreen.y - startScreen.y) / zoom
@@ -667,7 +790,24 @@ fun EditorCanvas(
                                                     }
                                                 }
                                             }
-                                            DragMode.NONE -> Unit
+                                            else -> Unit
+                                        }
+                                        change.consume()
+                                    } else if (origPanel != null && (dragMode == DragMode.MOVE_PANEL || dragMode == DragMode.RESIZE_PANEL)) {
+                                        val dxImg = (curScreen.x - startScreen.x) / zoom
+                                        val dyImg = (curScreen.y - startScreen.y) / zoom
+                                        if (dragMode == DragMode.MOVE_PANEL) {
+                                            latestOnUpdatePanel(
+                                                origPanel.copy(x = origPanel.x + dxImg, y = origPanel.y + dyImg),
+                                                "pdrag_${origPanel.id}"
+                                            )
+                                        } else {
+                                            val newW = (origPanel.w + dxImg * 2.0).coerceIn(40.0, imgW.toDouble() * 1.2)
+                                            val newH = (origPanel.h + dyImg * 2.0).coerceIn(32.0, imgH.toDouble() * 1.2)
+                                            latestOnUpdatePanel(
+                                                origPanel.copy(w = newW, h = newH),
+                                                "presize_${origPanel.id}"
+                                            )
                                         }
                                         change.consume()
                                     } else {
@@ -700,6 +840,7 @@ fun EditorCanvas(
                     // Selesai gesture (jari terangkat)
                     val finishedLoupe = activeLoupeSample
                     val finishedRect = liveRect
+                    val finishedDir = liveDirectionLine
                     clearLivePreviews()
 
                     if (!multiTouchActive && !panOnlyNow) {
@@ -712,11 +853,16 @@ fun EditorCanvas(
                                 }
                             }
                             EditorTool.REPAIR -> {
+                                val rs = latestRepairSettings
                                 if (latestAutoInkPick) {
                                     if (!movedBeyondSlop && inImageStart) {
                                         latestOnAutoInk(ix, iy)
                                     }
-                                } else if (latestRepairSettings.shape == RepairSelectionShape.BRUSH) {
+                                } else if (rs.engineMode == RepairEngineMode.SMART_PLUS && rs.directionPickMode) {
+                                    if (finishedDir != null && hypot(finishedDir.x1 - finishedDir.x0, finishedDir.y1 - finishedDir.y0) >= 6f) {
+                                        latestOnRepairDirection(finishedDir)
+                                    }
+                                } else if (rs.shape == RepairSelectionShape.BRUSH) {
                                     if (strokeBuf.isNotEmpty()) {
                                         latestOnRepairStroke(strokeBuf.toList())
                                     }
@@ -735,7 +881,6 @@ fun EditorCanvas(
                                 } else if (strokeBuf.isNotEmpty()) {
                                     latestOnBrushStroke(strokeBuf.toList())
                                 } else if (latestBrushSettings.mode == BrushMode.CLONE && latestCloneSource == null && !movedBeyondSlop && inImageStart) {
-                                    // Ketukan pertama otomatis menetapkan titik sumber kloning bila belum dipilih
                                     latestOnPickClone(startImg.x, startImg.y)
                                 }
                             }
@@ -754,8 +899,11 @@ fun EditorCanvas(
                             EditorTool.SELECT -> {
                                 if (!movedBeyondSlop && tappedAlreadySelectedId != null && dragMode == DragMode.MOVE_LAYER) {
                                     latestOnOpenProperties(tappedAlreadySelectedId)
-                                } else if (!movedBeyondSlop && dragStartLayer == null) {
+                                } else if (!movedBeyondSlop && tappedAlreadySelectedPanelId != null && dragMode == DragMode.MOVE_PANEL) {
+                                    latestOnOpenPanelProperties(tappedAlreadySelectedPanelId)
+                                } else if (!movedBeyondSlop && dragStartLayer == null && dragStartPanel == null) {
                                     latestOnSelect(null)
+                                    latestOnSelectPanel(null)
                                 } else if (dragMode == DragMode.RESIZE_WIDTH && dragStartLayer != null) {
                                     latestOnReflow(dragStartLayer.id)
                                 }
@@ -809,7 +957,25 @@ fun EditorCanvas(
                     )
                 }
 
-                // Lapisan 2: Mask seleksi Smart Repair (#FF345E semi-transparan)
+                // Lapisan 2: PanelLayer (Rebuild Panel Sistem) — selalu berada di bawah TextLayer!
+                for (panel in panels) {
+                    if (!panel.visible) continue
+                    val renderedPanel = renderedPanels[panel.id] ?: continue
+                    withTransform({
+                        translate(left = panel.x.toFloat(), top = panel.y.toFloat())
+                    }) {
+                        drawImage(
+                            image = renderedPanel.bitmap.asImageBitmap(),
+                            dstOffset = IntOffset(renderedPanel.left.roundToInt(), renderedPanel.top.roundToInt()),
+                            dstSize = IntSize(
+                                renderedPanel.width.roundToInt().coerceAtLeast(1),
+                                renderedPanel.height.roundToInt().coerceAtLeast(1)
+                            )
+                        )
+                    }
+                }
+
+                // Lapisan 3: Mask seleksi Smart Repair (#FF345E semi-transparan)
                 if (!isPeekingOriginal && !previewMode) {
                     for (tile in maskTiles) {
                         drawImage(
@@ -821,20 +987,20 @@ fun EditorCanvas(
                 }
 
                 // Pratinjau sapuan in-flight (Pulihkan atau Kuas Cat)
-                if (!previewMode && liveStrokePoints.isNotEmpty()) {
+                if (!previewMode && liveStrokePoints.isNotEmpty() &&
+                    !(activeTool == EditorTool.BRUSH && brushSettings.mode == BrushMode.CLONE)
+                ) {
                     val isRepair = activeTool == EditorTool.REPAIR
                     val strokeW = if (isRepair) {
                         repairSettings.brushSize.toFloat().coerceAtLeast(2f)
                     } else {
                         brushSettings.size.toFloat().coerceAtLeast(2f)
                     }
-                    val previewColor = when {
-                        isRepair -> Color(RepairMaskHelper.MASK_COLOR_ARGB)
-                        brushSettings.mode == BrushMode.PAINT -> {
-                            val a = (brushSettings.opacity.coerceIn(10, 100) / 100f)
-                            Color(brushSettings.colorArgb).copy(alpha = a)
-                        }
-                        else -> InkoraBlue.copy(alpha = 0.4f)
+                    val previewColor = if (isRepair) {
+                        Color(RepairMaskHelper.MASK_COLOR_ARGB)
+                    } else {
+                        val a = (brushSettings.opacity.coerceIn(10, 100) / 100f)
+                        Color(brushSettings.colorArgb).copy(alpha = a)
                     }
                     if (liveStrokePoints.size == 1) {
                         drawCircle(
@@ -855,6 +1021,29 @@ fun EditorCanvas(
                             style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
                     }
+                }
+
+                // Ghost Preview untuk Clone Stamp tepat di dalam lingkaran kursor kuas
+                val ghost = liveCloneGhost
+                if (!previewMode && activeTool == EditorTool.BRUSH && brushSettings.mode == BrushMode.CLONE && ghost != null) {
+                    val half = ghost.sizePx / 2f
+                    drawImage(
+                        image = ghost.image,
+                        dstOffset = IntOffset((ghost.centerX - half).roundToInt(), (ghost.centerY - half).roundToInt()),
+                        dstSize = IntSize(ghost.sizePx, ghost.sizePx)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = half,
+                        center = Offset(ghost.centerX, ghost.centerY),
+                        style = Stroke(width = 2.5f / zoom)
+                    )
+                    drawCircle(
+                        color = InkoraBlue,
+                        radius = half,
+                        center = Offset(ghost.centerX, ghost.centerY),
+                        style = Stroke(width = 1.3f / zoom)
+                    )
                 }
 
                 // Pratinjau kotak seleksi in-flight (Pulihkan mode Kotak / Multi Area & Pindai)
@@ -880,7 +1069,7 @@ fun EditorCanvas(
                     }
                 }
 
-                // Lapisan 3: Ink / TextLayer
+                // Lapisan 4: Ink / TextLayer (dengan BlendMode & opasitas layer)
                 for (layer in layers) {
                     if (!layer.visible) continue
                     val rendered = renderedLayers[layer.id] ?: continue
@@ -895,9 +1084,41 @@ fun EditorCanvas(
                                 rendered.width.roundToInt().coerceAtLeast(1),
                                 rendered.height.roundToInt().coerceAtLeast(1)
                             ),
-                            alpha = (layer.opacity.coerceIn(0, 100) / 100f)
+                            alpha = (layer.opacity.coerceIn(0, 100) / 100f),
+                            blendMode = layer.blendMode.toComposeBlendMode()
                         )
                     }
+                }
+            }
+
+            // Garis arah Directional Inpaint (Smart+) dalam koordinat layar
+            val dirOverlay = liveDirectionLine ?: repairSettings.directionLine
+            if (!previewMode && activeTool == EditorTool.REPAIR &&
+                repairSettings.engineMode == RepairEngineMode.SMART_PLUS && dirOverlay != null
+            ) {
+                val p0 = imageToScreen(dirOverlay.x0, dirOverlay.y0)
+                val p1 = imageToScreen(dirOverlay.x1, dirOverlay.y1)
+                val dx = p1.x - p0.x
+                val dy = p1.y - p0.y
+                val len = hypot(dx, dy)
+                if (len > 4f) {
+                    drawLine(Color(0xFF0F172A), p0, p1, strokeWidth = 5f, cap = StrokeCap.Round)
+                    drawLine(Color(0xFF00E5FF), p0, p1, strokeWidth = 2.6f, cap = StrokeCap.Round)
+                    val ang = atan2(dy.toDouble(), dx.toDouble())
+                    val headLen = 15f
+                    val spreadRad = Math.toRadians(28.0)
+                    val h1 = Offset(
+                        p1.x - (headLen * cos(ang - spreadRad)).toFloat(),
+                        p1.y - (headLen * sin(ang - spreadRad)).toFloat()
+                    )
+                    val h2 = Offset(
+                        p1.x - (headLen * cos(ang + spreadRad)).toFloat(),
+                        p1.y - (headLen * sin(ang + spreadRad)).toFloat()
+                    )
+                    drawLine(Color(0xFF00E5FF), p1, h1, strokeWidth = 2.8f, cap = StrokeCap.Round)
+                    drawLine(Color(0xFF00E5FF), p1, h2, strokeWidth = 2.8f, cap = StrokeCap.Round)
+                    drawCircle(Color.White, radius = 5f, center = p0)
+                    drawCircle(Color(0xFF00E5FF), radius = 3.5f, center = p0)
                 }
             }
 
@@ -960,6 +1181,22 @@ fun EditorCanvas(
                 }
             }
 
+            // Overlay seleksi & handle PanelLayer dalam koordinat layar
+            val selPanel = panels.firstOrNull { it.id == selectedPanelId && it.visible }
+            if (!previewMode && selPanel != null && activeTool == EditorTool.SELECT) {
+                val tl = imageToScreen((selPanel.x - selPanel.w * 0.5).toFloat() - 4f, (selPanel.y - selPanel.h * 0.5).toFloat() - 4f)
+                val br = imageToScreen((selPanel.x + selPanel.w * 0.5).toFloat() + 4f, (selPanel.y + selPanel.h * 0.5).toFloat() + 4f)
+                drawRect(
+                    color = Color(0xFF00E5FF),
+                    topLeft = tl,
+                    size = Size((br.x - tl.x).coerceAtLeast(4f), (br.y - tl.y).coerceAtLeast(4f)),
+                    style = Stroke(width = 2.5f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f)))
+                )
+                val resizePt = Offset(br.x + 2f, br.y + 2f)
+                drawCircle(Color.White, radius = 13f, center = resizePt)
+                drawCircle(Color(0xFF0EA5E9), radius = 13f, center = resizePt, style = Stroke(width = 3.5f))
+            }
+
             // Overlay seleksi & handle TextLayer dalam koordinat layar
             val sel = layers.firstOrNull { it.id == selectedLayerId && it.visible }
             if (!previewMode && sel != null && activeTool == EditorTool.SELECT) {
@@ -992,7 +1229,7 @@ fun EditorCanvas(
                         drawCircle(InkoraBlue, radius = 14f, center = pt, style = Stroke(width = 3.5f))
                     }
                 } else {
-                    val hw = (sel.w / 2.0).toFloat() + 6f
+                    val hw = ((sel.w * sel.horizontalScale) / 2.0).toFloat() + 6f
                     val hh = (contentH / 2.0).toFloat() + 6f
                     val pts = listOf(
                         toScreen(-hw, -hh),

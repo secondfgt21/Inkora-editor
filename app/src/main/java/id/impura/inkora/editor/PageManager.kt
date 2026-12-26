@@ -20,6 +20,8 @@ class EditorPageRecord(
     var height: Int,
     var layers: List<TextLayer> = emptyList(),
     var selectedLayerId: String? = null,
+    var panels: List<PanelLayer> = emptyList(),
+    var selectedPanelId: String? = null,
     var multiQueue: List<QueuedRegion> = emptyList(),
     val undoManager: UndoManager<Bitmap>,
     val cachePngFile: File,
@@ -119,7 +121,7 @@ class PageManager(
             title = p.title,
             width = p.width,
             height = p.height,
-            layerCount = p.layers.size,
+            layerCount = p.layers.size + p.panels.size,
             multiCount = p.multiQueue.size,
             isActive = idx == activeIndex
         )
@@ -129,13 +131,17 @@ class PageManager(
     fun syncActiveState(
         layers: List<TextLayer>,
         selectedLayerId: String?,
-        multiQueue: List<QueuedRegion>
+        multiQueue: List<QueuedRegion>,
+        panels: List<PanelLayer> = emptyList(),
+        selectedPanelId: String? = null
     ) {
         if (pages.isEmpty()) return
         val cur = pages[activeIndex]
         cur.layers = layers
         cur.selectedLayerId = selectedLayerId
         cur.multiQueue = multiQueue
+        cur.panels = panels
+        cur.selectedPanelId = selectedPanelId
     }
 
     /** Menambahkan halaman baru dan langsung mengaktifkannya (offload halaman lama ke disk bila perlu). */
@@ -147,7 +153,7 @@ class PageManager(
         return rec
     }
 
-    /** Menduplikasi halaman aktif (bitmap, layer, antrean Multi) dengan `UndoManager` terpisah. */
+    /** Menduplikasi halaman aktif (bitmap, layer, panel, antrean Multi) dengan `UndoManager` terpisah. */
     fun duplicateCurrentPage(): EditorPageRecord {
         val cur = currentPage
         val srcBmp = cur.ensureLoadedBitmap()
@@ -156,6 +162,8 @@ class PageManager(
         val dup = createRecord("${cur.title} (Salinan)", copyBmp).apply {
             layers = cur.layers.map { it.copy(id = UUID.randomUUID().toString(), quad = it.quad?.copyOf()) }
             selectedLayerId = null
+            panels = cur.panels.map { it.copy(id = UUID.randomUUID().toString()) }
+            selectedPanelId = null
             multiQueue = cur.multiQueue.map {
                 it.copy(
                     id = UUID.randomUUID().toString(),
@@ -233,6 +241,8 @@ class PageManager(
                 height = lp.height.coerceAtLeast(1),
                 layers = lp.layers,
                 selectedLayerId = null,
+                panels = lp.panels,
+                selectedPanelId = null,
                 multiQueue = lp.multiQueue,
                 undoManager = UndoManager(cacheDir = undoDir, storage = BitmapPngPatchStorage),
                 cachePngFile = pngFile,

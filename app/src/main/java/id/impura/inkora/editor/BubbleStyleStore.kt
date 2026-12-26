@@ -24,6 +24,8 @@ data class BubbleStyleData(
     val opacity: Int = 100,
     val colorHex: String = "#1B2336",
     val gradient: Boolean = false,
+    val gradientMidEnabled: Boolean = false,
+    val gradientMidHex: String = "#12A8CB",
     val gradientToHex: String = "#305FF1",
     val gradientAngle: Float = 90f,
     val stroke: Boolean = false,
@@ -32,11 +34,26 @@ data class BubbleStyleData(
     val strokeGradient: Boolean = false,
     val strokeGradientToHex: String = "#121429",
     val strokeGradientAngle: Float = 90f,
+    val stroke2: Boolean = false,
+    val stroke2Size: Int = 4,
+    val stroke2ColorHex: String = "#000000",
+    val glow: Boolean = false,
+    val glowColorHex: String = "#00E5FF",
+    val glowRadius: Float = 10f,
+    val glowOpacity: Int = 85,
+    val extrudeSteps: Int = 0,
+    val extrudeOffsetX: Float = 1.5f,
+    val extrudeOffsetY: Float = 1.5f,
+    val extrudeColorHex: String = "#121429",
     val shadow: Boolean = false,
     val shadowColorHex: String = "#000000",
     val shadowBlur: Float = 4f,
     val shadowX: Float = 2f,
     val shadowY: Float = 2f,
+    val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    val horizontalScale: Float = 1f,
+    val verticalScale: Float = 1f,
+    val skewX: Float = 0f,
     val flow: TextFlow = TextFlow.AUTO,
     val rowCount: Int = 0,
     val coverage: Int = 76,
@@ -45,9 +62,13 @@ data class BubbleStyleData(
 ) {
     fun applyToLayer(layer: TextLayer, targetKind: BubbleKind): TextLayer {
         val fillArgb = parseHexToArgb(colorHex) ?: layer.colorArgb
+        val gradMid = parseHexToArgb(gradientMidHex) ?: layer.gradientMidArgb
         val gradTo = parseHexToArgb(gradientToHex) ?: layer.gradientToArgb
         val strokeArgb = parseHexToArgb(strokeColorHex) ?: layer.strokeColorArgb
         val strokeGradTo = parseHexToArgb(strokeGradientToHex) ?: layer.strokeGradientToArgb
+        val stroke2Argb = parseHexToArgb(stroke2ColorHex) ?: layer.stroke2ColorArgb
+        val glowArgb = parseHexToArgb(glowColorHex) ?: layer.glowColorArgb
+        val extrudeArgb = parseHexToArgb(extrudeColorHex) ?: layer.extrudeColorArgb
         val shadowBase = parseHexToArgb(shadowColorHex) ?: 0xFF000000.toInt()
         val shadowArgb = (0x99 shl 24) or (shadowBase and 0x00FFFFFF)
         return layer.copy(
@@ -61,9 +82,11 @@ data class BubbleStyleData(
             leading = leading,
             tracking = tracking,
             align = align,
-            opacity = opacity,
+            opacity = TextEffectLimits.clampOpacity(opacity),
             colorArgb = fillArgb,
             gradient = gradient,
+            gradientMidEnabled = gradientMidEnabled,
+            gradientMidArgb = gradMid,
             gradientToArgb = gradTo,
             gradientAngle = gradientAngle,
             stroke = stroke,
@@ -72,11 +95,26 @@ data class BubbleStyleData(
             strokeGradient = strokeGradient,
             strokeGradientToArgb = strokeGradTo,
             strokeGradientAngle = strokeGradientAngle,
+            stroke2 = stroke2,
+            stroke2Size = TextEffectLimits.clampStroke2Size(stroke2Size),
+            stroke2ColorArgb = stroke2Argb,
+            glow = glow,
+            glowColorArgb = glowArgb,
+            glowRadius = TextEffectLimits.clampGlowRadius(glowRadius),
+            glowOpacity = TextEffectLimits.clampOpacity(glowOpacity),
+            extrudeSteps = TextEffectLimits.clampExtrudeSteps(extrudeSteps),
+            extrudeOffsetX = TextEffectLimits.clampExtrudeOffset(extrudeOffsetX),
+            extrudeOffsetY = TextEffectLimits.clampExtrudeOffset(extrudeOffsetY),
+            extrudeColorArgb = extrudeArgb,
             shadow = shadow,
             shadowColorArgb = shadowArgb,
             shadowBlur = shadowBlur,
             shadowX = shadowX,
             shadowY = shadowY,
+            blendMode = blendMode,
+            horizontalScale = TextEffectLimits.clampScale(horizontalScale),
+            verticalScale = TextEffectLimits.clampScale(verticalScale),
+            skewX = TextEffectLimits.clampSkewX(skewX),
             flow = flow,
             rowCount = rowCount,
             coverage = coverage,
@@ -99,9 +137,11 @@ data class BubbleStyleData(
             leading = l.leading.coerceIn(50, 350),
             tracking = l.tracking.coerceIn(-30, 150),
             align = l.align,
-            opacity = l.opacity.coerceIn(0, 100),
+            opacity = TextEffectLimits.clampOpacity(l.opacity),
             colorHex = argbToHex(l.colorArgb),
             gradient = l.gradient,
+            gradientMidEnabled = l.gradientMidEnabled,
+            gradientMidHex = argbToHex(l.gradientMidArgb),
             gradientToHex = argbToHex(l.gradientToArgb),
             gradientAngle = l.gradientAngle,
             stroke = l.stroke,
@@ -110,11 +150,26 @@ data class BubbleStyleData(
             strokeGradient = l.strokeGradient,
             strokeGradientToHex = argbToHex(l.strokeGradientToArgb),
             strokeGradientAngle = l.strokeGradientAngle,
+            stroke2 = l.stroke2,
+            stroke2Size = TextEffectLimits.clampStroke2Size(l.stroke2Size),
+            stroke2ColorHex = argbToHex(l.stroke2ColorArgb),
+            glow = l.glow,
+            glowColorHex = argbToHex(l.glowColorArgb),
+            glowRadius = TextEffectLimits.clampGlowRadius(l.glowRadius),
+            glowOpacity = TextEffectLimits.clampOpacity(l.glowOpacity),
+            extrudeSteps = TextEffectLimits.clampExtrudeSteps(l.extrudeSteps),
+            extrudeOffsetX = TextEffectLimits.clampExtrudeOffset(l.extrudeOffsetX),
+            extrudeOffsetY = TextEffectLimits.clampExtrudeOffset(l.extrudeOffsetY),
+            extrudeColorHex = argbToHex(l.extrudeColorArgb),
             shadow = l.shadow,
             shadowColorHex = argbToHex(l.shadowColorArgb),
             shadowBlur = l.shadowBlur.coerceIn(0f, 150f),
             shadowX = l.shadowX.coerceIn(-150f, 150f),
             shadowY = l.shadowY.coerceIn(-150f, 150f),
+            blendMode = l.blendMode,
+            horizontalScale = TextEffectLimits.clampScale(l.horizontalScale),
+            verticalScale = TextEffectLimits.clampScale(l.verticalScale),
+            skewX = TextEffectLimits.clampSkewX(l.skewX),
             flow = l.flow,
             rowCount = l.rowCount.coerceIn(0, 16),
             coverage = l.coverage.coerceIn(55, 94),
@@ -374,6 +429,7 @@ class BubbleStyleStore(
         val flowStr = (m["flow"] as? String) ?: "auto"
         val warpStr = (m["warp"] as? String) ?: "none"
         val warp = WarpKind.entries.firstOrNull { it.jsName.equals(warpStr, ignoreCase = true) } ?: WarpKind.NONE
+        val blendStr = (m["blendMode"] as? String) ?: "normal"
 
         return BubbleStyleData(
             fontFamily = font,
@@ -385,9 +441,11 @@ class BubbleStyleStore(
             leading = num("leading", 116.0).toInt().coerceIn(50, 350),
             tracking = num("tracking", 0.0).toInt().coerceIn(-30, 150),
             align = align,
-            opacity = num("opacity", 100.0).toInt().coerceIn(0, 100),
+            opacity = TextEffectLimits.clampOpacity(num("opacity", 100.0).toInt()),
             colorHex = hex("color", "#1B2336"),
             gradient = bool("gradient", false),
+            gradientMidEnabled = bool("gradientMidEnabled", false),
+            gradientMidHex = hex("gradientMid", "#12A8CB"),
             gradientToHex = hex("gradientTo", "#305FF1"),
             gradientAngle = num("gradientAngle", 90.0).toFloat(),
             stroke = bool("stroke", false),
@@ -396,11 +454,26 @@ class BubbleStyleStore(
             strokeGradient = bool("strokeGradient", false),
             strokeGradientToHex = hex("strokeGradientTo", "#121429"),
             strokeGradientAngle = num("strokeGradientAngle", 90.0).toFloat(),
+            stroke2 = bool("stroke2", false),
+            stroke2Size = TextEffectLimits.clampStroke2Size(num("stroke2Size", 4.0).toInt()),
+            stroke2ColorHex = hex("stroke2Color", "#000000"),
+            glow = bool("glow", false),
+            glowColorHex = hex("glowColor", "#00E5FF"),
+            glowRadius = TextEffectLimits.clampGlowRadius(num("glowRadius", 10.0).toFloat()),
+            glowOpacity = TextEffectLimits.clampOpacity(num("glowOpacity", 85.0).toInt()),
+            extrudeSteps = TextEffectLimits.clampExtrudeSteps(num("extrudeSteps", 0.0).toInt()),
+            extrudeOffsetX = TextEffectLimits.clampExtrudeOffset(num("extrudeOffsetX", 1.5).toFloat()),
+            extrudeOffsetY = TextEffectLimits.clampExtrudeOffset(num("extrudeOffsetY", 1.5).toFloat()),
+            extrudeColorHex = hex("extrudeColor", "#121429"),
             shadow = bool("shadow", false),
             shadowColorHex = hex("shadowColor", "#000000"),
             shadowBlur = num("blur", 4.0).toFloat().coerceIn(0f, 150f),
             shadowX = num("offset", 2.0).toFloat().coerceIn(-150f, 150f),
             shadowY = num("shadowY", num("offset", 2.0)).toFloat().coerceIn(-150f, 150f),
+            blendMode = LayerBlendMode.fromJsName(blendStr),
+            horizontalScale = TextEffectLimits.clampScale(num("horizontalScale", 1.0).toFloat()),
+            verticalScale = TextEffectLimits.clampScale(num("verticalScale", 1.0).toFloat()),
+            skewX = TextEffectLimits.clampSkewX(num("skewX", 0.0).toFloat()),
             flow = TextFlow.fromJsName(flowStr),
             rowCount = num("rowCount", 0.0).toInt().coerceIn(0, 16),
             coverage = num("coverage", 76.0).toInt().coerceIn(55, 94),
@@ -428,6 +501,8 @@ class BubbleStyleStore(
             .append("\"opacity\":").append(s.opacity).append(',')
             .append("\"color\":\"").append(s.colorHex).append("\",")
             .append("\"gradient\":").append(s.gradient).append(',')
+            .append("\"gradientMidEnabled\":").append(s.gradientMidEnabled).append(',')
+            .append("\"gradientMid\":\"").append(s.gradientMidHex).append("\",")
             .append("\"gradientTo\":\"").append(s.gradientToHex).append("\",")
             .append("\"gradientAngle\":").append(s.gradientAngle).append(',')
             .append("\"stroke\":").append(s.stroke).append(',')
@@ -436,11 +511,26 @@ class BubbleStyleStore(
             .append("\"strokeGradient\":").append(s.strokeGradient).append(',')
             .append("\"strokeGradientTo\":\"").append(s.strokeGradientToHex).append("\",")
             .append("\"strokeGradientAngle\":").append(s.strokeGradientAngle).append(',')
+            .append("\"stroke2\":").append(s.stroke2).append(',')
+            .append("\"stroke2Size\":").append(s.stroke2Size).append(',')
+            .append("\"stroke2Color\":\"").append(s.stroke2ColorHex).append("\",")
+            .append("\"glow\":").append(s.glow).append(',')
+            .append("\"glowColor\":\"").append(s.glowColorHex).append("\",")
+            .append("\"glowRadius\":").append(s.glowRadius).append(',')
+            .append("\"glowOpacity\":").append(s.glowOpacity).append(',')
+            .append("\"extrudeSteps\":").append(s.extrudeSteps).append(',')
+            .append("\"extrudeOffsetX\":").append(s.extrudeOffsetX).append(',')
+            .append("\"extrudeOffsetY\":").append(s.extrudeOffsetY).append(',')
+            .append("\"extrudeColor\":\"").append(s.extrudeColorHex).append("\",")
             .append("\"shadow\":").append(s.shadow).append(',')
             .append("\"shadowColor\":\"").append(s.shadowColorHex).append("\",")
             .append("\"blur\":").append(s.shadowBlur).append(',')
             .append("\"offset\":").append(s.shadowX).append(',')
             .append("\"shadowY\":").append(s.shadowY).append(',')
+            .append("\"blendMode\":\"").append(s.blendMode.jsName).append("\",")
+            .append("\"horizontalScale\":").append(s.horizontalScale).append(',')
+            .append("\"verticalScale\":").append(s.verticalScale).append(',')
+            .append("\"skewX\":").append(s.skewX).append(',')
             .append("\"flow\":\"").append(s.flow.jsName).append("\",")
             .append("\"rowCount\":").append(s.rowCount).append(',')
             .append("\"coverage\":").append(s.coverage).append(',')

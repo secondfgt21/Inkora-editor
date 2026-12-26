@@ -1,5 +1,6 @@
 package id.impura.inkora.ui.editor
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,7 +34,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CropFree
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AssistChip
@@ -65,13 +69,18 @@ import androidx.compose.ui.unit.dp
 import id.impura.inkora.editor.BrushMode
 import id.impura.inkora.editor.BrushSettings
 import id.impura.inkora.editor.LoupeSample
+import id.impura.inkora.editor.PanelCornerStyle
+import id.impura.inkora.editor.PanelLayer
+import id.impura.inkora.editor.RepairEngineMode
 import id.impura.inkora.editor.RepairMaskHelper
 import id.impura.inkora.editor.RepairSelectionShape
 import id.impura.inkora.editor.RepairSettings
+import id.impura.inkora.editor.TextEffectLimits
 import id.impura.inkora.nativebridge.RepairMethod
 import id.impura.inkora.nativebridge.RepairTargetMode
 import id.impura.inkora.ui.theme.InkoraBlue
 import id.impura.inkora.ui.theme.InkoraBorder
+import id.impura.inkora.ui.theme.InkoraDanger
 import id.impura.inkora.ui.theme.InkoraInk
 import id.impura.inkora.ui.theme.InkoraMuted
 import id.impura.inkora.ui.theme.InkoraShade
@@ -101,7 +110,7 @@ data class SegmentedOption<T>(
 
 /**
  * **Segmented Control** tegas bergaya Inkora untuk pilihan saling eksklusif
- * (`Standar | Smart Repair`, `Kuas | Kotak`, `Cat | Kloning`, `Ketuk | Area | Pindai`).
+ * (`Standar | Panel Gradasi | Smart+`, `Kuas | Kotak`, `Cat | Kloning`, `Aligned | Fixed`, `Dasar | Efek | Bentuk`).
  */
 @Composable
 fun <T> InkoraSegmentedControl(
@@ -150,7 +159,7 @@ fun <T> InkoraSegmentedControl(
 }
 
 /**
- * **Toggle Chip** tegas untuk opsi on/off (`Timpa teks`, `Auto Ink`, `Gabungkan`, `Pilih sumber`, `RTL/LTR`).
+ * **Toggle Chip** tegas untuk opsi on/off (`Jaga Bingkai`, `Auto Ink`, `Auto Ink Lokal`, `Kunci Warna`, `Gabungkan`, dll.).
  */
 @Composable
 fun InkoraToggleChip(
@@ -201,8 +210,8 @@ fun InkoraToggleChip(
 }
 
 /**
- * Bar cepat untuk alat **Pulihkan** (Smart Repair Manual):
- * pilih Kuas/Kotak, toggle Auto Ink, toggle Gabungkan, Opsi, tombol Terapkan/Hapus seleksi, serta *Tahan untuk lihat awal*.
+ * Bar cepat untuk alat **Pulihkan** (Engine V2: `Standar | Panel Gradasi | Smart+`,
+ * `Jaga Bingkai`, `Auto Ink Lokal`, `Kunci Warna`, morfologi `-1/+1/+2`, arah inpaint, & `+ Panel`).
  */
 @Composable
 fun RepairQuickBar(
@@ -212,6 +221,12 @@ fun RepairQuickBar(
     autoInkPickMode: Boolean,
     onSettingsChange: (RepairSettings) -> Unit,
     onToggleAutoInkPick: () -> Unit,
+    onRunAdaptiveAutoInk: () -> Unit,
+    onOpenColorKeyColorPicker: () -> Unit,
+    onPickColorKeyEyedropper: () -> Unit,
+    onRunColorKeyMask: () -> Unit,
+    onMorphMask: (Int) -> Unit,
+    onAddRebuildPanel: () -> Unit,
     onOpenOptions: () -> Unit,
     onClearMask: () -> Unit,
     onApplyRepair: () -> Unit,
@@ -225,6 +240,7 @@ fun RepairQuickBar(
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        // Baris 1: Mode Mesin V2 + Alat Seleksi + Jaga Bingkai + Auto Ink / Kunci Warna
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -234,14 +250,36 @@ fun RepairQuickBar(
         ) {
             InkoraSegmentedControl(
                 options = listOf(
+                    SegmentedOption(RepairEngineMode.STANDARD, "Standar"),
+                    SegmentedOption(RepairEngineMode.GRADIENT_PANEL, "Panel Gradasi"),
+                    SegmentedOption(RepairEngineMode.SMART_PLUS, "Smart+")
+                ),
+                selected = settings.engineMode,
+                onSelect = { nextMode ->
+                    onSettingsChange(
+                        settings.copy(
+                            engineMode = nextMode,
+                            protectFrame = if (nextMode == RepairEngineMode.GRADIENT_PANEL) true else settings.protectFrame,
+                            directionPickMode = if (nextMode != RepairEngineMode.SMART_PLUS) false else settings.directionPickMode
+                        )
+                    )
+                }
+            )
+            InkoraToggleChip(
+                label = "Jaga Bingkai",
+                checked = settings.protectFrame,
+                onClick = { onSettingsChange(settings.copy(protectFrame = !settings.protectFrame)) }
+            )
+            InkoraSegmentedControl(
+                options = listOf(
                     SegmentedOption(RepairSelectionShape.BRUSH, "Kuas", Icons.Default.Brush),
                     SegmentedOption(RepairSelectionShape.RECT, "Kotak", Icons.Default.CropFree)
                 ),
-                selected = if (autoInkPickMode) null else settings.shape,
+                selected = if (autoInkPickMode || settings.directionPickMode) null else settings.shape,
                 onSelect = { shape ->
                     if (shape != null) {
                         if (autoInkPickMode) onToggleAutoInkPick()
-                        onSettingsChange(settings.copy(shape = shape))
+                        onSettingsChange(settings.copy(shape = shape, directionPickMode = false))
                     }
                 }
             )
@@ -249,7 +287,45 @@ fun RepairQuickBar(
                 label = "Auto Ink",
                 checked = autoInkPickMode,
                 icon = Icons.Default.AutoFixNormal,
-                onClick = onToggleAutoInkPick
+                onClick = {
+                    if (!autoInkPickMode && settings.directionPickMode) {
+                        onSettingsChange(settings.copy(directionPickMode = false))
+                    }
+                    onToggleAutoInkPick()
+                }
+            )
+            InkoraToggleChip(
+                label = "Auto Ink Lokal",
+                checked = settings.adaptiveAutoInk,
+                icon = Icons.Default.AutoFixNormal,
+                onClick = {
+                    val next = !settings.adaptiveAutoInk
+                    onSettingsChange(
+                        settings.copy(
+                            adaptiveAutoInk = next,
+                            shape = if (next) RepairSelectionShape.RECT else settings.shape,
+                            directionPickMode = false
+                        )
+                    )
+                    if (next && hasPendingMask) {
+                        onRunAdaptiveAutoInk()
+                    }
+                }
+            )
+            InkoraToggleChip(
+                label = "Kunci Warna",
+                checked = settings.colorKeyMode,
+                icon = Icons.Default.Colorize,
+                onClick = {
+                    val next = !settings.colorKeyMode
+                    onSettingsChange(
+                        settings.copy(
+                            colorKeyMode = next,
+                            shape = if (next) RepairSelectionShape.RECT else settings.shape,
+                            directionPickMode = false
+                        )
+                    )
+                }
             )
             InkoraToggleChip(
                 label = "Gabungkan",
@@ -257,27 +333,168 @@ fun RepairQuickBar(
                 onClick = { onSettingsChange(settings.copy(combineStrokes = !settings.combineStrokes)) }
             )
             AssistChip(
+                onClick = onAddRebuildPanel,
+                label = { Text("+ Panel Sistem") }
+            )
+            AssistChip(
                 onClick = onOpenOptions,
                 leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                label = { Text("${repairMethodLabel(settings.method)} • Opsi") }
+                label = { Text("Opsi") }
             )
         }
 
+        // Baris kontekstual Smart+ (Radius Cari & Garis Arah)
+        if (settings.engineMode == RepairEngineMode.SMART_PLUS) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val dir = settings.directionLine
+                val dirLabel = if (dir != null) "Arah (${dir.angleDeg.roundToInt()}°)" else "Tarik Arah"
+                InkoraToggleChip(
+                    label = dirLabel,
+                    checked = settings.directionPickMode || dir != null,
+                    onClick = {
+                        if (autoInkPickMode) onToggleAutoInkPick()
+                        onSettingsChange(settings.copy(directionPickMode = !settings.directionPickMode))
+                    }
+                )
+                if (dir != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.White,
+                        border = BorderStroke(1.dp, InkoraBorder),
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                onSettingsChange(settings.copy(directionLine = null, directionPickMode = false))
+                            }
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Close, contentDescription = "Hapus arah", modifier = Modifier.size(14.dp), tint = InkoraInk)
+                        }
+                    }
+                }
+                Text(
+                    text = "Radius Cari: ${settings.searchRadius}px",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkoraInk
+                )
+                Slider(
+                    value = settings.searchRadius.toFloat(),
+                    onValueChange = {
+                        onSettingsChange(settings.copy(searchRadius = TextEffectLimits.clampSearchRadius(it.roundToInt())))
+                    },
+                    valueRange = 24f..96f,
+                    modifier = Modifier.width(120.dp)
+                )
+            }
+        }
+
+        // Baris kontekstual Kunci Warna (sampel warna huruf + Pipet + Toleransi + Tandai)
+        if (settings.colorKeyMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(1.dp, InkoraBorder, RoundedCornerShape(18.dp))
+                        .background(Color.White)
+                        .clickable(onClick = onOpenColorKeyColorPicker)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Color(settings.colorKeyArgb))
+                            .border(1.dp, InkoraBorder, CircleShape)
+                    )
+                    Text(argbToHex(settings.colorKeyArgb), style = MaterialTheme.typography.bodySmall)
+                }
+                AssistChip(
+                    onClick = onPickColorKeyEyedropper,
+                    leadingIcon = { Icon(Icons.Default.Colorize, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Pipet Huruf") }
+                )
+                Text(
+                    "Tol ${(settings.colorKeyTolerance * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = InkoraInk
+                )
+                Slider(
+                    value = settings.colorKeyTolerance,
+                    onValueChange = {
+                        onSettingsChange(settings.copy(colorKeyTolerance = TextEffectLimits.clampColorKeyTolerance(it)))
+                    },
+                    valueRange = 0.05f..0.60f,
+                    modifier = Modifier.width(100.dp)
+                )
+                Button(
+                    onClick = onRunColorKeyMask,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Tandai", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        // Baris Aksi Masker: Morfologi cepat (-1 / +1 / +2 px) + Hapus + Terapkan
         if (hasPendingMask) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Text("Mask:", style = MaterialTheme.typography.labelSmall, color = InkoraMuted)
+                listOf(-1 to "-1px", 1 to "+1px", 2 to "+2px").forEach { (step, lbl) ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White,
+                        border = BorderStroke(1.dp, Color(0xFFCBD5E1)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onMorphMask(step) }
+                    ) {
+                        Text(
+                            text = lbl,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = InkoraInk,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                if (settings.adaptiveAutoInk) {
+                    OutlinedButton(
+                        onClick = onRunAdaptiveAutoInk,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("Deteksi Lokal", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 OutlinedButton(
                     onClick = onClearMask,
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Text("Bersihkan seleksi")
+                    Text("Hapus", style = MaterialTheme.typography.labelMedium)
                 }
                 Button(
                     onClick = onApplyRepair,
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -336,7 +553,7 @@ fun RepairQuickBar(
 }
 
 /**
- * Sheet pengaturan lengkap Smart Repair (`Pulihkan`).
+ * Sheet pengaturan lengkap Smart Repair (`Pulihkan` V2).
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -356,18 +573,99 @@ fun RepairOptionsSheet(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("Opsi Smart Repair (Pulihkan)", style = MaterialTheme.typography.titleMedium)
+            Text("Opsi Pemulihan (Pulihkan V2)", style = MaterialTheme.typography.titleMedium)
 
-            // Metode Inpainting (4)
-            Text("Metode Pemulihan", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                RepairMethod.entries.forEach { method ->
-                    FilterChip(
-                        selected = settings.method == method,
-                        onClick = { onSettingsChange(settings.copy(method = method)) },
-                        label = { Text(repairMethodLabel(method)) }
+            Text("Mesin Pemulihan", style = MaterialTheme.typography.labelLarge)
+            InkoraSegmentedControl(
+                options = listOf(
+                    SegmentedOption(RepairEngineMode.STANDARD, "Standar"),
+                    SegmentedOption(RepairEngineMode.GRADIENT_PANEL, "Panel Gradasi"),
+                    SegmentedOption(RepairEngineMode.SMART_PLUS, "Smart+")
+                ),
+                selected = settings.engineMode,
+                onSelect = { nextMode ->
+                    onSettingsChange(
+                        settings.copy(
+                            engineMode = nextMode,
+                            protectFrame = if (nextMode == RepairEngineMode.GRADIENT_PANEL) true else settings.protectFrame
+                        )
                     )
                 }
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Jaga Bingkai (Protect Frame)", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Lindungi garis border lurus & sudut bevel 45° panel sistem",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = InkoraMuted
+                    )
+                }
+                Switch(
+                    checked = settings.protectFrame,
+                    onCheckedChange = { onSettingsChange(settings.copy(protectFrame = it)) }
+                )
+            }
+
+            if (settings.engineMode == RepairEngineMode.SMART_PLUS) {
+                HorizontalDivider(color = InkoraBorder)
+                Text("Pengaturan Smart+ (Multi-Skala & Arah)", style = MaterialTheme.typography.labelLarge)
+                Text("Radius pencarian lokal: ${settings.searchRadius} px", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = settings.searchRadius.toFloat(),
+                    onValueChange = {
+                        onSettingsChange(settings.copy(searchRadius = TextEffectLimits.clampSearchRadius(it.roundToInt())))
+                    },
+                    valueRange = 24f..96f
+                )
+                Text("Blending tepi halus (feather): ${settings.featherPx} px", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = settings.featherPx.toFloat(),
+                    onValueChange = { onSettingsChange(settings.copy(featherPx = it.roundToInt().coerceIn(0, 6))) },
+                    valueRange = 0f..6f,
+                    steps = 5
+                )
+            }
+
+            if (settings.engineMode == RepairEngineMode.STANDARD) {
+                Text("Metode Pemulihan Standar", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RepairMethod.entries.forEach { method ->
+                        FilterChip(
+                            selected = settings.method == method,
+                            onClick = { onSettingsChange(settings.copy(method = method)) },
+                            label = { Text(repairMethodLabel(method)) }
+                        )
+                    }
+                }
+            }
+
+            if (settings.colorKeyMode) {
+                HorizontalDivider(color = InkoraBorder)
+                Text("Kunci Warna (Color-Keyed Removal)", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    "Toleransi warna OKLab: ${(settings.colorKeyTolerance * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(
+                    value = settings.colorKeyTolerance,
+                    onValueChange = {
+                        onSettingsChange(settings.copy(colorKeyTolerance = TextEffectLimits.clampColorKeyTolerance(it)))
+                    },
+                    valueRange = 0.05f..0.60f
+                )
+                Text("Feather tepi huruf: ${settings.colorKeyFeather} px", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = settings.colorKeyFeather.toFloat(),
+                    onValueChange = { onSettingsChange(settings.copy(colorKeyFeather = it.roundToInt().coerceIn(0, 2))) },
+                    valueRange = 0f..2f,
+                    steps = 1
+                )
             }
 
             // Mode Seleksi (Kuas / Kotak)
@@ -398,48 +696,50 @@ fun RepairOptionsSheet(
                 }
             }
 
-            HorizontalDivider(color = InkoraBorder)
+            if (settings.engineMode != RepairEngineMode.GRADIENT_PANEL) {
+                HorizontalDivider(color = InkoraBorder)
 
-            // 5 Filter Target Piksel
-            Text("Filter Target Piksel", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                RepairTargetMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = settings.mode == mode,
-                        onClick = { onSettingsChange(settings.copy(mode = mode)) },
-                        label = { Text(repairModeLabel(mode)) }
-                    )
+                // 5 Filter Target Piksel
+                Text("Filter Target Piksel", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RepairTargetMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = settings.mode == mode,
+                            onClick = { onSettingsChange(settings.copy(mode = mode)) },
+                            label = { Text(repairModeLabel(mode)) }
+                        )
+                    }
                 }
-            }
 
-            if (settings.mode != RepairTargetMode.ALL) {
-                val isOutline = settings.mode == RepairTargetMode.OUTLINE_WHITE ||
-                    settings.mode == RepairTargetMode.OUTLINE_BLACK
-                Text(
-                    if (isOutline) "Toleransi tepi: ${settings.threshold.roundToInt()}" else "Kontras minimum: ${settings.threshold.roundToInt()}",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Slider(
-                    value = settings.threshold,
-                    onValueChange = { onSettingsChange(settings.copy(threshold = it)) },
-                    valueRange = if (isOutline) 5f..125f else 8f..160f
-                )
-                if (isOutline) {
-                    Text("Penutup celah (seal): ${settings.seal} px", style = MaterialTheme.typography.bodySmall)
+                if (settings.mode != RepairTargetMode.ALL) {
+                    val isOutline = settings.mode == RepairTargetMode.OUTLINE_WHITE ||
+                        settings.mode == RepairTargetMode.OUTLINE_BLACK
+                    Text(
+                        if (isOutline) "Toleransi tepi: ${settings.threshold.roundToInt()}" else "Kontras minimum: ${settings.threshold.roundToInt()}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     Slider(
-                        value = settings.seal.toFloat(),
-                        onValueChange = { onSettingsChange(settings.copy(seal = it.roundToInt())) },
-                        valueRange = 0f..22f
+                        value = settings.threshold,
+                        onValueChange = { onSettingsChange(settings.copy(threshold = it)) },
+                        valueRange = if (isOutline) 5f..125f else 8f..160f
                     )
+                    if (isOutline) {
+                        Text("Penutup celah (seal): ${settings.seal} px", style = MaterialTheme.typography.bodySmall)
+                        Slider(
+                            value = settings.seal.toFloat(),
+                            onValueChange = { onSettingsChange(settings.copy(seal = it.roundToInt())) },
+                            valueRange = 0f..22f
+                        )
+                    }
                 }
-            }
 
-            Text("Perluas seleksi (spread): ${settings.spread} px", style = MaterialTheme.typography.bodySmall)
-            Slider(
-                value = settings.spread.toFloat(),
-                onValueChange = { onSettingsChange(settings.copy(spread = it.roundToInt())) },
-                valueRange = 0f..24f
-            )
+                Text("Perluas seleksi (spread): ${settings.spread} px", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = settings.spread.toFloat(),
+                    onValueChange = { onSettingsChange(settings.copy(spread = it.roundToInt())) },
+                    valueRange = 0f..24f
+                )
+            }
 
             if (hasPendingMask) {
                 Button(
@@ -458,7 +758,7 @@ fun RepairOptionsSheet(
 }
 
 /**
- * Bar cepat untuk alat **Kuas** (Cat Solid & Kloning / Clone Stamp).
+ * Bar cepat untuk alat **Kuas** (Cat Solid & Kloning V2: `Aligned | Fixed`, `Flip H/V`, `Putar 90°`, `Feather`).
  */
 @Composable
 fun BrushQuickBar(
@@ -525,17 +825,49 @@ fun BrushQuickBar(
                 icon = Icons.Default.MyLocation,
                 onClick = onTogglePickCloneSource
             )
+            InkoraSegmentedControl(
+                options = listOf(
+                    SegmentedOption(true, "Aligned"),
+                    SegmentedOption(false, "Fixed")
+                ),
+                selected = settings.cloneAligned,
+                onSelect = { onSettingsChange(settings.copy(cloneAligned = it)) }
+            )
+            InkoraToggleChip(
+                label = "Flip H",
+                checked = settings.cloneFlipH,
+                onClick = { onSettingsChange(settings.copy(cloneFlipH = !settings.cloneFlipH)) }
+            )
+            InkoraToggleChip(
+                label = "Flip V",
+                checked = settings.cloneFlipV,
+                onClick = { onSettingsChange(settings.copy(cloneFlipV = !settings.cloneFlipV)) }
+            )
+            InkoraToggleChip(
+                label = "${settings.cloneRotationDeg}°",
+                checked = settings.cloneRotationDeg != 0,
+                icon = Icons.Default.RotateRight,
+                onClick = {
+                    val nextRot = TextEffectLimits.normalizeRotation90(settings.cloneRotationDeg + 90)
+                    onSettingsChange(settings.copy(cloneRotationDeg = nextRot))
+                }
+            )
         }
 
         AssistChip(
             onClick = onOpenOptions,
             leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
-            label = { Text("${settings.size}px") }
+            label = {
+                Text(
+                    if (settings.mode == BrushMode.CLONE) "${settings.size}px • F${settings.feather}%"
+                    else "${settings.size}px"
+                )
+            }
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun BrushOptionsSheet(
     settings: BrushSettings,
@@ -549,11 +881,12 @@ fun BrushOptionsSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                if (settings.mode == BrushMode.PAINT) "Opsi Kuas Cat" else "Opsi Kuas Kloning",
+                if (settings.mode == BrushMode.PAINT) "Opsi Kuas Cat" else "Opsi Kuas Kloning (Clone Stamp V2)",
                 style = MaterialTheme.typography.titleMedium
             )
 
@@ -600,9 +933,231 @@ fun BrushOptionsSheet(
                         Text("Pipet 11×11")
                     }
                 }
+            } else {
+                Text("Kelembutan tepi (Feather): ${settings.feather}%", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = settings.feather.toFloat(),
+                    onValueChange = {
+                        onSettingsChange(settings.copy(feather = TextEffectLimits.clampFeatherPct(it.roundToInt())))
+                    },
+                    valueRange = 0f..100f
+                )
+
+                Text("Mode Penjejakan Sumber", style = MaterialTheme.typography.labelLarge)
+                InkoraSegmentedControl(
+                    options = listOf(
+                        SegmentedOption(true, "Aligned (Ikuti Sapuan)"),
+                        SegmentedOption(false, "Fixed (Ulang dari Sumber)")
+                    ),
+                    selected = settings.cloneAligned,
+                    onSelect = { onSettingsChange(settings.copy(cloneAligned = it)) }
+                )
+
+                Text("Transformasi Sumber", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    InkoraToggleChip(
+                        label = "Flip Horizontal",
+                        checked = settings.cloneFlipH,
+                        onClick = { onSettingsChange(settings.copy(cloneFlipH = !settings.cloneFlipH)) }
+                    )
+                    InkoraToggleChip(
+                        label = "Flip Vertikal",
+                        checked = settings.cloneFlipV,
+                        onClick = { onSettingsChange(settings.copy(cloneFlipV = !settings.cloneFlipV)) }
+                    )
+                    listOf(0, 90, 180, 270).forEach { deg ->
+                        FilterChip(
+                            selected = settings.cloneRotationDeg == deg,
+                            onClick = { onSettingsChange(settings.copy(cloneRotationDeg = deg)) },
+                            label = { Text("Putar $deg°") }
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+}
+
+/**
+ * Sheet properti untuk **`Rebuild Panel Sistem`** ([PanelLayer]).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PanelPropertiesSheet(
+    panel: PanelLayer,
+    maxPageW: Int,
+    maxPageH: Int,
+    onUpdate: (PanelLayer, coalesceKey: String?) -> Unit,
+    onSampleFromBackdrop: () -> Unit,
+    onPickTopColor: () -> Unit,
+    onPickBottomColor: () -> Unit,
+    onPickBorderColor: () -> Unit,
+    onPickGlowColor: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Properti Panel Sistem", style = MaterialTheme.typography.titleMedium)
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = "Hapus panel", tint = InkoraDanger)
+                }
+            }
+
+            Text("Bentuk Sudut Panel", style = MaterialTheme.typography.labelLarge)
+            InkoraSegmentedControl(
+                options = PanelCornerStyle.entries.map { SegmentedOption(it, it.labelId) },
+                selected = panel.cornerStyle,
+                onSelect = { onUpdate(panel.copy(cornerStyle = it), null) }
+            )
+            if (panel.cornerStyle != PanelCornerStyle.RECT) {
+                val lbl = if (panel.cornerStyle == PanelCornerStyle.BEVEL_45) "Potongan Bevel 45°" else "Radius Sudut"
+                Text("$lbl: ${panel.cornerRadius.roundToInt()} px", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = panel.cornerRadius,
+                    onValueChange = { onUpdate(panel.copy(cornerRadius = it), "panel_rad_${panel.id}") },
+                    valueRange = 2f..90f
+                )
+            }
+
+            Text(
+                "Ukuran: ${panel.w.roundToInt()} × ${panel.h.roundToInt()} px",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Slider(
+                value = panel.w.toFloat(),
+                onValueChange = { onUpdate(panel.copy(w = it.toDouble()), "panel_w_${panel.id}") },
+                valueRange = 40f..maxPageW.coerceAtLeast(100).toFloat()
+            )
+            Slider(
+                value = panel.h.toFloat(),
+                onValueChange = { onUpdate(panel.copy(h = it.toDouble()), "panel_h_${panel.id}") },
+                valueRange = 32f..maxPageH.coerceAtLeast(100).toFloat()
+            )
+
+            HorizontalDivider(color = InkoraBorder)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("Kaca Gradasi Transparan", style = MaterialTheme.typography.labelLarge)
+                OutlinedButton(
+                    onClick = onSampleFromBackdrop,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("Ambil dari Latar", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                PanelColorPill("Atas", panel.colorTopArgb, onPickTopColor)
+                PanelColorPill("Bawah", panel.colorBottomArgb, onPickBottomColor)
+            }
+            Text("Opasitas kaca: ${panel.glassOpacity}%  •  Sudut: ${panel.gradientAngle.roundToInt()}°", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = panel.glassOpacity.toFloat(),
+                onValueChange = { onUpdate(panel.copy(glassOpacity = it.roundToInt()), "panel_op_${panel.id}") },
+                valueRange = 0f..100f
+            )
+            Slider(
+                value = panel.gradientAngle,
+                onValueChange = { onUpdate(panel.copy(gradientAngle = it), "panel_ang_${panel.id}") },
+                valueRange = 0f..360f
+            )
+
+            HorizontalDivider(color = InkoraBorder)
+
+            Text("Bingkai & Neon Outer Glow", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                PanelColorPill("Bingkai", panel.borderColorArgb, onPickBorderColor)
+                PanelColorPill("Glow", panel.glowColorArgb, onPickGlowColor)
+            }
+            Text("Tebal bingkai: ${String.format("%.1f", panel.borderWidth)} px", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = panel.borderWidth,
+                onValueChange = { onUpdate(panel.copy(borderWidth = it), "panel_bw_${panel.id}") },
+                valueRange = 0f..16f
+            )
+            Text("Radius glow: ${panel.glowRadius.roundToInt()} px  •  Opasitas glow: ${panel.glowOpacity}%", style = MaterialTheme.typography.bodySmall)
+            Slider(
+                value = panel.glowRadius,
+                onValueChange = { onUpdate(panel.copy(glowRadius = it), "panel_gr_${panel.id}") },
+                valueRange = 0f..48f
+            )
+            Slider(
+                value = panel.glowOpacity.toFloat(),
+                onValueChange = { onUpdate(panel.copy(glowOpacity = it.roundToInt()), "panel_go_${panel.id}") },
+                valueRange = 0f..100f
+            )
+
+            HorizontalDivider(color = InkoraBorder)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(" Tekstur Scanline Horizontal", style = MaterialTheme.typography.labelLarge)
+                Switch(
+                    checked = panel.scanlineEnabled,
+                    onCheckedChange = { onUpdate(panel.copy(scanlineEnabled = it), null) }
+                )
+            }
+            if (panel.scanlineEnabled) {
+                Text(
+                    "Jarak garis: ${panel.scanlineSpacing} px  •  Opasitas: ${panel.scanlineOpacity}%",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(
+                    value = panel.scanlineSpacing.toFloat(),
+                    onValueChange = { onUpdate(panel.copy(scanlineSpacing = it.roundToInt().coerceIn(2, 32)), "panel_ss_${panel.id}") },
+                    valueRange = 2f..24f
+                )
+                Slider(
+                    value = panel.scanlineOpacity.toFloat(),
+                    onValueChange = { onUpdate(panel.copy(scanlineOpacity = it.roundToInt().coerceIn(0, 80)), "panel_so_${panel.id}") },
+                    valueRange = 0f..60f
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun PanelColorPill(label: String, argb: Int, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(20.dp))
+            .border(1.dp, InkoraBorder, RoundedCornerShape(20.dp))
+            .background(Color.White)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(Color(argb))
+                .border(1.dp, InkoraBorder, CircleShape)
+        )
+        Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
     }
 }
 

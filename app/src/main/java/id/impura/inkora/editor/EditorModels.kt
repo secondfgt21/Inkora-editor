@@ -65,7 +65,38 @@ enum class RepairSelectionShape(val labelId: String) {
     RECT("Kotak")
 }
 
+enum class RepairEngineMode(val labelId: String) {
+    STANDARD("Standar"),
+    GRADIENT_PANEL("Panel Gradasi"),
+    SMART_PLUS("Smart+")
+}
+
+data class RepairDirectionLine(
+    val x0: Float,
+    val y0: Float,
+    val x1: Float,
+    val y1: Float
+) {
+    val angleDeg: Float
+        get() = RepairDirectionMath.computeAngleDeg(x0, y0, x1, y1)
+}
+
+object RepairDirectionMath {
+    fun computeAngleDeg(x0: Float, y0: Float, x1: Float, y1: Float): Float {
+        val dx = (x1 - x0).toDouble()
+        val dy = (y1 - y0).toDouble()
+        if (kotlin.math.hypot(dx, dy) < 1e-4) return 0f
+        var deg = Math.toDegrees(kotlin.math.atan2(dy, dx)).toFloat()
+        if (deg > 180f) deg -= 360f
+        if (deg <= -180f) deg += 360f
+        return deg
+    }
+}
+
 data class RepairSettings(
+    val engineMode: RepairEngineMode = RepairEngineMode.STANDARD,
+    val protectFrame: Boolean = true,
+    val adaptiveAutoInk: Boolean = false,
     val shape: RepairSelectionShape = RepairSelectionShape.BRUSH,
     val brushSize: Int = 36,
     val combineStrokes: Boolean = true,
@@ -73,7 +104,15 @@ data class RepairSettings(
     val method: id.impura.inkora.nativebridge.RepairMethod = id.impura.inkora.nativebridge.RepairMethod.AUTO,
     val threshold: Float = 42f,
     val seal: Int = 5,
-    val spread: Int = 0
+    val spread: Int = 0,
+    val searchRadius: Int = 48,
+    val featherPx: Int = 3,
+    val directionPickMode: Boolean = false,
+    val directionLine: RepairDirectionLine? = null,
+    val colorKeyMode: Boolean = false,
+    val colorKeyArgb: Int = 0xFFFFD54B.toInt(),
+    val colorKeyTolerance: Float = 0.20f,
+    val colorKeyFeather: Int = 1
 )
 
 enum class BrushMode(val labelId: String) {
@@ -86,8 +125,101 @@ data class BrushSettings(
     val colorArgb: Int = 0xFFFFFFFF.toInt(),
     val size: Int = 28,
     val opacity: Int = 100,
-    val softness: Int = 20
+    val softness: Int = 20,
+    val feather: Int = 35,
+    val cloneAligned: Boolean = true,
+    val cloneFlipH: Boolean = false,
+    val cloneFlipV: Boolean = false,
+    val cloneRotationDeg: Int = 0
 )
+
+/**
+ * Mode blend layer teks kompatibel `minSdk = 26` via [android.graphics.PorterDuff.Mode]
+ * (tanpa ketergantungan API 29+ `android.graphics.BlendMode`).
+ */
+enum class LayerBlendMode(val jsName: String, val labelId: String) {
+    NORMAL("normal", "Normal"),
+    SCREEN("screen", "Screen"),
+    ADD("add", "Add / Glow"),
+    MULTIPLY("multiply", "Multiply"),
+    OVERLAY("overlay", "Overlay");
+
+    fun toPorterDuffMode(): android.graphics.PorterDuff.Mode = when (this) {
+        NORMAL -> android.graphics.PorterDuff.Mode.SRC_OVER
+        SCREEN -> android.graphics.PorterDuff.Mode.SCREEN
+        ADD -> android.graphics.PorterDuff.Mode.ADD
+        MULTIPLY -> android.graphics.PorterDuff.Mode.MULTIPLY
+        OVERLAY -> android.graphics.PorterDuff.Mode.OVERLAY
+    }
+
+    companion object {
+        fun fromJsName(name: String): LayerBlendMode =
+            entries.firstOrNull { it.jsName.equals(name, ignoreCase = true) } ?: NORMAL
+    }
+}
+
+/** Helper murni untuk membatasi parameter efek teks & kuas V2 secara aman. */
+object TextEffectLimits {
+    fun clampOpacity(value: Int): Int = value.coerceIn(0, 100)
+    fun clampFeatherPct(value: Int): Int = value.coerceIn(0, 100)
+    fun clampScale(value: Float): Float = if (value.isFinite()) value.coerceIn(0.4f, 2.5f) else 1f
+    fun clampSkewX(value: Float): Float = if (value.isFinite()) value.coerceIn(-0.85f, 0.85f) else 0f
+    fun clampStroke2Size(value: Int): Int = value.coerceIn(0, 100)
+    fun clampGlowRadius(value: Float): Float = if (value.isFinite()) value.coerceIn(0f, 120f) else 0f
+    fun clampExtrudeSteps(value: Int): Int = value.coerceIn(0, 32)
+    fun clampExtrudeOffset(value: Float): Float = if (value.isFinite()) value.coerceIn(-40f, 40f) else 0f
+    fun clampSearchRadius(value: Int): Int = value.coerceIn(24, 96)
+    fun clampColorKeyTolerance(value: Float): Float = if (value.isFinite()) value.coerceIn(0.03f, 0.75f) else 0.20f
+    fun normalizeRotation90(deg: Int): Int {
+        val m = ((deg % 360) + 360) % 360
+        return when (m) {
+            90, 180, 270 -> m
+            else -> 0
+        }
+    }
+}
+
+enum class PanelCornerStyle(val jsName: String, val labelId: String) {
+    RECT("rect", "Persegi"),
+    ROUNDED("rounded", "Rounded"),
+    BEVEL_45("bevel45", "Bevel 45°");
+
+    companion object {
+        fun fromJsName(name: String): PanelCornerStyle =
+            entries.firstOrNull { it.jsName.equals(name, ignoreCase = true) } ?: BEVEL_45
+    }
+}
+
+/**
+ * Layer vektor panel sistem transparan (`Rebuild Panel Sistem`) yang dirender di bawah [TextLayer].
+ * Koordinat `(x, y)` adalah titik tengah dan `(w, h)` adalah ukuran dalam piksel gambar asli.
+ */
+data class PanelLayer(
+    val id: String = UUID.randomUUID().toString(),
+    val x: Double,
+    val y: Double,
+    val w: Double = 360.0,
+    val h: Double = 200.0,
+    val cornerStyle: PanelCornerStyle = PanelCornerStyle.BEVEL_45,
+    val cornerRadius: Float = 18f,
+    val colorTopArgb: Int = 0xFF133B70.toInt(),
+    val colorBottomArgb: Int = 0xFF091B3A.toInt(),
+    val gradientAngle: Float = 90f,
+    val glassOpacity: Int = 82,
+    val borderWidth: Float = 2.5f,
+    val borderColorArgb: Int = 0xFF38BDF8.toInt(),
+    val glowRadius: Float = 12f,
+    val glowColorArgb: Int = 0xFF0EA5E9.toInt(),
+    val glowOpacity: Int = 65,
+    val scanlineEnabled: Boolean = true,
+    val scanlineSpacing: Int = 6,
+    val scanlineOpacity: Int = 16,
+    val visible: Boolean = true
+) {
+    fun containsPoint(px: Double, py: Double): Boolean {
+        return kotlin.math.abs(px - x) <= w * 0.5 && kotlin.math.abs(py - y) <= h * 0.5
+    }
+}
 
 /**
  * Metadata area balon yang terikat pada sebuah [TextLayer] (koordinat gambar asli).
@@ -173,6 +305,8 @@ data class TextLayer(
     val opacity: Int = 100,
     val colorArgb: Int = 0xFF1B2336.toInt(),
     val gradient: Boolean = false,
+    val gradientMidEnabled: Boolean = false,
+    val gradientMidArgb: Int = 0xFF12A8CB.toInt(),
     val gradientToArgb: Int = 0xFF305FF1.toInt(),
     val gradientAngle: Float = 90f,
     val stroke: Boolean = false,
@@ -181,11 +315,26 @@ data class TextLayer(
     val strokeGradient: Boolean = false,
     val strokeGradientToArgb: Int = 0xFF121429.toInt(),
     val strokeGradientAngle: Float = 90f,
+    val stroke2: Boolean = false,
+    val stroke2Size: Int = 4,
+    val stroke2ColorArgb: Int = 0xFF000000.toInt(),
+    val glow: Boolean = false,
+    val glowColorArgb: Int = 0xFF00E5FF.toInt(),
+    val glowRadius: Float = 10f,
+    val glowOpacity: Int = 85,
+    val extrudeSteps: Int = 0,
+    val extrudeOffsetX: Float = 1.5f,
+    val extrudeOffsetY: Float = 1.5f,
+    val extrudeColorArgb: Int = 0xFF121429.toInt(),
     val shadow: Boolean = false,
     val shadowColorArgb: Int = 0x99000000.toInt(),
     val shadowBlur: Float = 4f,
     val shadowX: Float = 2f,
     val shadowY: Float = 2f,
+    val blendMode: LayerBlendMode = LayerBlendMode.NORMAL,
+    val horizontalScale: Float = 1f,
+    val verticalScale: Float = 1f,
+    val skewX: Float = 0f,
     val flow: TextFlow = TextFlow.AUTO,
     val rowCount: Int = 0,
     val coverage: Int = 76,
@@ -222,6 +371,8 @@ data class TextLayer(
             opacity == other.opacity &&
             colorArgb == other.colorArgb &&
             gradient == other.gradient &&
+            gradientMidEnabled == other.gradientMidEnabled &&
+            gradientMidArgb == other.gradientMidArgb &&
             gradientToArgb == other.gradientToArgb &&
             gradientAngle == other.gradientAngle &&
             stroke == other.stroke &&
@@ -230,11 +381,26 @@ data class TextLayer(
             strokeGradient == other.strokeGradient &&
             strokeGradientToArgb == other.strokeGradientToArgb &&
             strokeGradientAngle == other.strokeGradientAngle &&
+            stroke2 == other.stroke2 &&
+            stroke2Size == other.stroke2Size &&
+            stroke2ColorArgb == other.stroke2ColorArgb &&
+            glow == other.glow &&
+            glowColorArgb == other.glowColorArgb &&
+            glowRadius == other.glowRadius &&
+            glowOpacity == other.glowOpacity &&
+            extrudeSteps == other.extrudeSteps &&
+            extrudeOffsetX == other.extrudeOffsetX &&
+            extrudeOffsetY == other.extrudeOffsetY &&
+            extrudeColorArgb == other.extrudeColorArgb &&
             shadow == other.shadow &&
             shadowColorArgb == other.shadowColorArgb &&
             shadowBlur == other.shadowBlur &&
             shadowX == other.shadowX &&
             shadowY == other.shadowY &&
+            blendMode == other.blendMode &&
+            horizontalScale == other.horizontalScale &&
+            verticalScale == other.verticalScale &&
+            skewX == other.skewX &&
             flow == other.flow &&
             rowCount == other.rowCount &&
             coverage == other.coverage &&
@@ -257,7 +423,25 @@ data class TextLayer(
         r = 31 * r + fontFamily.hashCode()
         r = 31 * r + size
         r = 31 * r + allCaps.hashCode()
+        r = 31 * r + opacity
         r = 31 * r + colorArgb
+        r = 31 * r + gradient.hashCode()
+        r = 31 * r + gradientMidEnabled.hashCode()
+        r = 31 * r + gradientMidArgb
+        r = 31 * r + gradientToArgb
+        r = 31 * r + stroke2.hashCode()
+        r = 31 * r + stroke2Size
+        r = 31 * r + stroke2ColorArgb
+        r = 31 * r + glow.hashCode()
+        r = 31 * r + glowColorArgb
+        r = 31 * r + glowRadius.hashCode()
+        r = 31 * r + glowOpacity
+        r = 31 * r + extrudeSteps
+        r = 31 * r + extrudeColorArgb
+        r = 31 * r + blendMode.hashCode()
+        r = 31 * r + horizontalScale.hashCode()
+        r = 31 * r + verticalScale.hashCode()
+        r = 31 * r + skewX.hashCode()
         r = 31 * r + flow.hashCode()
         r = 31 * r + rowCount
         r = 31 * r + warp.hashCode()

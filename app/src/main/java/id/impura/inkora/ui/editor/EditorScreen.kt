@@ -112,6 +112,7 @@ import id.impura.inkora.editor.BrushMode
 import id.impura.inkora.editor.BrushSettings
 import id.impura.inkora.editor.BubbleStyleStore
 import id.impura.inkora.editor.CanvasPaintOps
+import id.impura.inkora.editor.CloneStampMath
 import id.impura.inkora.editor.DemoPages
 import id.impura.inkora.editor.EditorPageRecord
 import id.impura.inkora.editor.EditorTool
@@ -122,21 +123,25 @@ import id.impura.inkora.editor.HarvestBox
 import id.impura.inkora.editor.HarvestRoiResult
 import id.impura.inkora.editor.InkoraFontManager
 import id.impura.inkora.editor.LastRepairSnapshot
+import id.impura.inkora.editor.LayerBlendMode
 import id.impura.inkora.editor.ManualPendingScript
 import id.impura.inkora.editor.MultiPickMode
 import id.impura.inkora.editor.MultiRegionManager
 import id.impura.inkora.editor.MultiSettings
 import id.impura.inkora.editor.PageManager
+import id.impura.inkora.editor.PanelLayer
 import id.impura.inkora.editor.ProjectPageSnapshot
 import id.impura.inkora.editor.ProjectSnapshot
 import id.impura.inkora.editor.ProjectStorage
 import id.impura.inkora.editor.QueuedRegion
+import id.impura.inkora.editor.RepairEngineMode
 import id.impura.inkora.editor.RepairMaskHelper
 import id.impura.inkora.editor.RepairSettings
 import id.impura.inkora.editor.ScriptEntryKind
 import id.impura.inkora.editor.ScriptParser
 import id.impura.inkora.editor.ScriptQueueState
 import id.impura.inkora.editor.TextAlignMode
+import id.impura.inkora.editor.TextEffectLimits
 import id.impura.inkora.editor.TextFlow
 import id.impura.inkora.editor.TextLayer
 import id.impura.inkora.editor.TypesetEngine
@@ -150,6 +155,7 @@ import id.impura.inkora.nativebridge.BubbleShape
 import id.impura.inkora.nativebridge.EngineResult
 import id.impura.inkora.nativebridge.NativeStatus
 import id.impura.inkora.nativebridge.RepairMethod
+import id.impura.inkora.nativebridge.RoiRectDto
 import id.impura.inkora.nativebridge.WarpKind
 import id.impura.inkora.ui.theme.InkoraBlue
 import id.impura.inkora.ui.theme.InkoraBorder
@@ -165,23 +171,39 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 private enum class ColorTarget(val title: String) {
     FILL("Warna Teks"),
+    FILL_GRADIENT_MID("Gradasi Teks (Tengah)"),
     FILL_GRADIENT("Gradasi Teks (Akhir)"),
-    STROKE("Warna Garis Tepi"),
+    STROKE("Warna Garis Tepi (Stroke 1)"),
     STROKE_GRADIENT("Gradasi Tepi (Akhir)"),
+    STROKE2("Warna Tepi Luar (Stroke 2)"),
+    GLOW("Warna Outer Glow"),
+    EXTRUDE("Warna 3D Extrude"),
     SHADOW("Warna Bayangan"),
-    BRUSH("Warna Kuas")
+    BRUSH("Warna Kuas"),
+    COLOR_KEY("Warna Huruf (Kunci Warna)"),
+    PANEL_TOP("Warna Atas Panel"),
+    PANEL_BOTTOM("Warna Bawah Panel"),
+    PANEL_BORDER("Warna Bingkai Panel"),
+    PANEL_GLOW("Warna Glow Panel")
+}
+
+private enum class TextPropSubTab(val label: String) {
+    BASIC("Dasar"),
+    EFFECTS("Efek"),
+    SHAPE("Bentuk")
 }
 
 /**
- * Layar utama **Inkora Mobile Editor** (Fase 3A + 3B + 3C):
+ * Layar utama **Inkora Mobile Editor** (Engine V2):
  * - Top bar: Impor, switcher Multi-Halaman (`Hal 1/N` + Prev/Next), Undo/Redo per halaman
- * - Kanvas 3 lapis + nomor antrean Multi + Loupe 11×11 + Clone crosshair
+ * - Kanvas 4 lapis (`base`, `panels`, `mask`, `ink`) + nomor antrean Multi + Loupe 11×11 + Clone Ghost Preview
  * - Bottom bar scrollable: `Bersih`, `Pulihkan`, `Kuas`, `Multi`, `Teks`, `Properti`, `Naskah`, `Gaya`.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -219,14 +241,17 @@ fun EditorScreen(
 
     var layers by remember { mutableStateOf<List<TextLayer>>(emptyList()) }
     var selectedLayerId by remember { mutableStateOf<String?>(null) }
+    var panels by remember { mutableStateOf<List<PanelLayer>>(emptyList()) }
+    var selectedPanelId by remember { mutableStateOf<String?>(null) }
     var multiQueue by remember { mutableStateOf<List<QueuedRegion>>(emptyList()) }
     var renderedLayers by remember { mutableStateOf<Map<String, RenderedTextBitmap>>(emptyMap()) }
+    var renderedPanels by remember { mutableStateOf<Map<String, RenderedPanelBitmap>>(emptyMap()) }
 
     var activeTool by remember { mutableStateOf(EditorTool.CLEAN) }
     var cleanMode by remember { mutableStateOf(BubbleCleanMode.STANDARD) }
     var cleanOnInsert by remember { mutableStateOf(true) }
 
-    // State Fase 3B
+    // State Fase 3B & Engine V2
     var repairSettings by remember { mutableStateOf(RepairSettings()) }
     var pendingRepairBox by remember { mutableStateOf<HarvestBox?>(null) }
     var autoInkPickMode by remember { mutableStateOf(false) }
@@ -236,12 +261,14 @@ fun EditorScreen(
 
     var brushSettings by remember { mutableStateOf(BrushSettings()) }
     var cloneSource by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var cloneAlignedAnchor by remember { mutableStateOf<Pair<Float, Float>?>(null) }
     var pickingCloneSource by remember { mutableStateOf(false) }
     var showBrushOptionsSheet by remember { mutableStateOf(false) }
 
     var eyedropperTarget by remember { mutableStateOf<ColorTarget?>(null) }
     var toolBeforeEyedropper by remember { mutableStateOf(EditorTool.BRUSH) }
     var reopenPropertiesAfterEyedropper by remember { mutableStateOf(false) }
+    var reopenPanelPropertiesAfterEyedropper by remember { mutableStateOf(false) }
 
     // State Fase 3C: Multi, Naskah, Gaya balon, Multi-Halaman
     var multiSettings by remember { mutableStateOf(MultiSettings()) }
@@ -279,6 +306,7 @@ fun EditorScreen(
     var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
 
     var showPropertiesSheet by remember { mutableStateOf(false) }
+    var showPanelPropertiesSheet by remember { mutableStateOf(false) }
     var colorPickerTarget by remember { mutableStateOf<ColorTarget?>(null) }
     var availableFonts by remember { mutableStateOf(fontManager.availableFamilies()) }
 
@@ -339,9 +367,13 @@ fun EditorScreen(
         }
     }
 
+    fun syncPageNow() {
+        pageManager.syncActiveState(layers, selectedLayerId, multiQueue, panels, selectedPanelId)
+    }
+
     // Sinkronkan state halaman aktif ke PageManager setiap kali berubah
-    LaunchedEffect(layers, selectedLayerId, multiQueue) {
-        pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+    LaunchedEffect(layers, selectedLayerId, multiQueue, panels, selectedPanelId) {
+        syncPageNow()
     }
 
     LaunchedEffect(layers) {
@@ -358,6 +390,20 @@ fun EditorScreen(
         renderedLayers = updated
     }
 
+    LaunchedEffect(panels) {
+        val updated = LinkedHashMap<String, RenderedPanelBitmap>()
+        for (panel in panels) {
+            if (!panel.visible) continue
+            val rendered = withContext(Dispatchers.Default) {
+                PanelRenderer.renderPanel(panel)
+            }
+            if (rendered != null) {
+                updated[panel.id] = rendered
+            }
+        }
+        renderedPanels = updated
+    }
+
     fun showToast(msg: String) {
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
@@ -372,6 +418,7 @@ fun EditorScreen(
         isPeekingOriginal = false
         pendingRepairBox = null
         cloneSource = null
+        cloneAlignedAnchor = null
         pickingCloneSource = false
 
         currentPageRec = rec
@@ -382,6 +429,8 @@ fun EditorScreen(
         maskBitmap = Bitmap.createBitmap(bmp.width, bmp.height, Bitmap.Config.ARGB_8888)
         layers = rec.layers
         selectedLayerId = rec.selectedLayerId
+        panels = rec.panels
+        selectedPanelId = rec.selectedPanelId
         multiQueue = rec.multiQueue
         bitmapRevision++
         maskRevision++
@@ -401,33 +450,144 @@ fun EditorScreen(
         }
         val before = layers
         val next = before.map { if (it.id == resolved.id) resolved else it }
-        activeUndoManager.recordLayerChange(before, selectedLayerId, next, selectedLayerId, coalesceKey)
+        activeUndoManager.recordLayerChange(
+            beforeLayers = before,
+            beforeSelectedId = selectedLayerId,
+            afterLayers = next,
+            afterSelectedId = selectedLayerId,
+            coalesceKey = coalesceKey,
+            beforePanels = panels,
+            beforeSelectedPanelId = selectedPanelId
+        )
         layers = next
         undoVersion++
     }
 
+    fun applyPanelEdit(updated: PanelLayer, coalesceKey: String? = null) {
+        val beforeP = panels
+        val nextP = beforeP.map { if (it.id == updated.id) updated else it }
+        activeUndoManager.recordLayerChange(
+            beforeLayers = layers,
+            beforeSelectedId = selectedLayerId,
+            afterLayers = layers,
+            afterSelectedId = selectedLayerId,
+            coalesceKey = coalesceKey,
+            beforePanels = beforeP,
+            beforeSelectedPanelId = selectedPanelId,
+            afterPanels = nextP,
+            afterSelectedPanelId = selectedPanelId
+        )
+        panels = nextP
+        undoVersion++
+    }
+
+    /**
+     * Membuat `PanelLayer` vektor baru (`Rebuild Panel Sistem`) di bawah teks:
+     * bila ada `pendingRepairBox` atau `lastRepairSnapshot`, pakai ukuran area tersebut;
+     * otomatis menyampel warna atas & bawah dari `baseBitmap` sebagai gradasi awal.
+     */
+    fun createSystemPanelFromContext() {
+        val bmp = baseBitmap
+        val box = pendingRepairBox
+        val snapRoi = lastRepairSnapshot?.roi
+        val coords = when {
+            box != null && (box.maxX - box.minX) >= 24.0 && (box.maxY - box.minY) >= 24.0 -> {
+                val w = (box.maxX - box.minX).coerceIn(48.0, bmp.width.toDouble())
+                val h = (box.maxY - box.minY).coerceIn(36.0, bmp.height.toDouble())
+                doubleArrayOf((box.minX + box.maxX) * 0.5, (box.minY + box.maxY) * 0.5, w, h)
+            }
+            snapRoi != null && snapRoi.w >= 40 && snapRoi.h >= 36 -> {
+                val w = (snapRoi.w * 0.72).coerceIn(60.0, bmp.width.toDouble())
+                val h = (snapRoi.h * 0.65).coerceIn(40.0, bmp.height.toDouble())
+                doubleArrayOf(snapRoi.x + snapRoi.w * 0.5, snapRoi.y + snapRoi.h * 0.5, w, h)
+            }
+            else -> {
+                val w = (bmp.width * 0.64).coerceIn(120.0, 620.0)
+                val h = (bmp.height * 0.18).coerceIn(80.0, 340.0)
+                doubleArrayOf(bmp.width * 0.5, bmp.height * 0.5, w, h)
+            }
+        }
+        val cx = coords[0]
+        val cy = coords[1]
+        val pw = coords[2]
+        val ph = coords[3]
+        val (topArgb, botArgb) = PanelRenderer.sampleBackdropGradient(bmp, cx, cy, pw, ph)
+        val newPanel = PanelLayer(
+            x = cx,
+            y = cy,
+            w = pw,
+            h = ph,
+            colorTopArgb = topArgb,
+            colorBottomArgb = botArgb
+        )
+        val beforeP = panels
+        val nextP = beforeP + newPanel
+        activeUndoManager.recordLayerChange(
+            beforeLayers = layers,
+            beforeSelectedId = selectedLayerId,
+            afterLayers = layers,
+            afterSelectedId = null,
+            beforePanels = beforeP,
+            beforeSelectedPanelId = selectedPanelId,
+            afterPanels = nextP,
+            afterSelectedPanelId = newPanel.id
+        )
+        panels = nextP
+        selectedLayerId = null
+        selectedPanelId = newPanel.id
+        activeTool = EditorTool.SELECT
+        showPanelPropertiesSheet = true
+        undoVersion++
+        showToast("Panel sistem dibuat. Tarik sudut untuk menyesuaikan.")
+    }
+
     fun applyColorToTarget(target: ColorTarget, argb: Int) {
-        if (target == ColorTarget.BRUSH) {
-            brushSettings = brushSettings.copy(colorArgb = argb)
-            return
+        when (target) {
+            ColorTarget.BRUSH -> {
+                brushSettings = brushSettings.copy(colorArgb = argb)
+                return
+            }
+            ColorTarget.COLOR_KEY -> {
+                repairSettings = repairSettings.copy(colorKeyArgb = argb, colorKeyMode = true)
+                return
+            }
+            ColorTarget.PANEL_TOP, ColorTarget.PANEL_BOTTOM, ColorTarget.PANEL_BORDER, ColorTarget.PANEL_GLOW -> {
+                val p = panels.firstOrNull { it.id == selectedPanelId } ?: return
+                val nextP = when (target) {
+                    ColorTarget.PANEL_TOP -> p.copy(colorTopArgb = argb)
+                    ColorTarget.PANEL_BOTTOM -> p.copy(colorBottomArgb = argb)
+                    ColorTarget.PANEL_BORDER -> p.copy(borderColorArgb = argb)
+                    ColorTarget.PANEL_GLOW -> p.copy(glowColorArgb = argb)
+                    else -> p
+                }
+                applyPanelEdit(nextP)
+                return
+            }
+            else -> Unit
         }
         val sel = layers.firstOrNull { it.id == selectedLayerId } ?: return
         val updated = when (target) {
             ColorTarget.FILL -> sel.copy(colorArgb = argb)
+            ColorTarget.FILL_GRADIENT_MID -> sel.copy(gradientMidArgb = argb)
             ColorTarget.FILL_GRADIENT -> sel.copy(gradientToArgb = argb)
             ColorTarget.STROKE -> sel.copy(strokeColorArgb = argb)
             ColorTarget.STROKE_GRADIENT -> sel.copy(strokeGradientToArgb = argb)
-            ColorTarget.SHADOW -> sel.copy(shadowColorArgb = argb)
-            ColorTarget.BRUSH -> sel
+            ColorTarget.STROKE2 -> sel.copy(stroke2ColorArgb = argb)
+            ColorTarget.GLOW -> sel.copy(glowColorArgb = argb)
+            ColorTarget.EXTRUDE -> sel.copy(extrudeColorArgb = argb)
+            ColorTarget.SHADOW -> sel.copy(shadowColorArgb = (0x99 shl 24) or (argb and 0x00FFFFFF))
+            else -> sel
         }
         applyLayerEdit(updated)
     }
 
-    fun startEyedropper(target: ColorTarget, fromProperties: Boolean) {
+    fun startEyedropper(target: ColorTarget, fromProperties: Boolean, fromPanelProperties: Boolean = false) {
         eyedropperTarget = target
         toolBeforeEyedropper = if (activeTool == EditorTool.EYEDROPPER) toolBeforeEyedropper else activeTool
         reopenPropertiesAfterEyedropper = fromProperties
+        reopenPanelPropertiesAfterEyedropper = fromPanelProperties
         showPropertiesSheet = false
+        showPanelPropertiesSheet = false
         showBrushOptionsSheet = false
         colorPickerTarget = null
         activeTool = EditorTool.EYEDROPPER
@@ -443,7 +603,6 @@ fun EditorScreen(
     // --- Fase 3C: Multi Balon (Ketuk, Area, Pindai, Batch Clean + Rollback, Rapikan Halaman) ---
 
     fun handleMultiTap(ix: Double, iy: Double) {
-        // Jika mengetuk region yang sudah ada di antrean -> lepas pilihan (multi.js)
         val existingIdx = multiQueue.indexOfFirst { r ->
             abs(ix - r.x) < r.w * 0.5 && abs(iy - r.y) < r.h * 0.5
         }
@@ -545,7 +704,6 @@ fun EditorScreen(
             return
         }
 
-        // Mode PINDAI: panggil ImageEngine.scanBalloons (terurut ltr/rtl + CancelToken)
         if (activeJob?.isActive == true) return
         activeJob = scope.launch {
             busyMessage = "Memindai balon (${if (multiSettings.rtl) "RTL" else "LTR"})..."
@@ -594,6 +752,8 @@ fun EditorScreen(
         val bmp = baseBitmap
         val beforeLayers = layers
         val beforeSel = selectedLayerId
+        val curPanels = panels
+        val curSelPanel = selectedPanelId
 
         activeJob = scope.launch {
             busyMessage = if (withText) "Membersihkan & mengisi ${regionsSnapshot.size} balon..." else "Membersihkan ${regionsSnapshot.size} balon..."
@@ -614,7 +774,7 @@ fun EditorScreen(
                     runNativeBatchClean = { jobs ->
                         engine.batchClean(direct, bmp.width, bmp.height, jobs)
                     },
-                    onRollback = { /* direct tidak ditulis balik ke bmp saat gagal/batal */ },
+                    onRollback = { },
                     matchSmallToRemainingBalloons = matchSmallToRemaining
                 )
 
@@ -646,15 +806,19 @@ fun EditorScreen(
                                     beforeLayers = beforeLayers,
                                     beforeSelectedId = beforeSel,
                                     afterLayers = outcome.nextLayers,
-                                    afterSelectedId = outcome.nextSelectedId
+                                    afterSelectedId = outcome.nextSelectedId,
+                                    beforePanels = curPanels,
+                                    beforeSelectedPanelId = curSelPanel
                                 )
                             }
                         } else {
                             activeUndoManager.recordLayerChange(
-                                beforeLayers,
-                                beforeSel,
-                                outcome.nextLayers,
-                                outcome.nextSelectedId
+                                beforeLayers = beforeLayers,
+                                beforeSelectedId = beforeSel,
+                                afterLayers = outcome.nextLayers,
+                                afterSelectedId = outcome.nextSelectedId,
+                                beforePanels = curPanels,
+                                beforeSelectedPanelId = curSelPanel
                             )
                         }
                         layers = outcome.nextLayers
@@ -698,18 +862,27 @@ fun EditorScreen(
             showToast("Belum ada layer teks yang terikat pada balon di halaman ini.")
             return
         }
-        activeUndoManager.recordLayerChange(before, selectedLayerId, updated, selectedLayerId)
+        activeUndoManager.recordLayerChange(
+            beforeLayers = before,
+            beforeSelectedId = selectedLayerId,
+            afterLayers = updated,
+            afterSelectedId = selectedLayerId,
+            beforePanels = panels,
+            beforeSelectedPanelId = selectedPanelId
+        )
         layers = updated
         undoVersion++
         showToast("$count layer balon dirapikan ulang.")
     }
 
-    // --- Fase 3B: Smart Repair, Auto Ink, Kuas ---
+    // --- Fase 3B & Engine V2: Smart Repair (`Standar | Panel Gradasi | Smart+`), Auto Ink Lokal, Kunci Warna, Morfologi, Kuas ---
 
     fun runHarvestRepair(box: HarvestBox) {
         if (activeJob?.isActive == true) return
         val bmp = baseBitmap
-        val roiRes = RepairMaskHelper.computeHarvestRoi(box, bmp.width, bmp.height)
+        val opts = repairSettings
+        val marginPx = if (opts.engineMode == RepairEngineMode.GRADIENT_PANEL) 28 else RepairMaskHelper.DEFAULT_HARVEST_MARGIN_PX
+        val roiRes = RepairMaskHelper.computeHarvestRoi(box, bmp.width, bmp.height, margin = marginPx)
         when (roiRes) {
             is HarvestRoiResult.Empty -> {
                 clearRepairMask()
@@ -721,9 +894,14 @@ fun EditorScreen(
             }
             is HarvestRoiResult.Valid -> {
                 val roi = roiRes.roi
-                val opts = repairSettings
+                val curPanels = panels
+                val curSelPanel = selectedPanelId
                 activeJob = scope.launch {
-                    busyMessage = "Memulihkan area (${repairMethodLabel(opts.method)})..."
+                    busyMessage = when (opts.engineMode) {
+                        RepairEngineMode.STANDARD -> "Memulihkan area (${repairMethodLabel(opts.method)})..."
+                        RepairEngineMode.GRADIENT_PANEL -> "Membersihkan panel gradasi 2D..."
+                        RepairEngineMode.SMART_PLUS -> "Memulihkan area (Smart+ multi-skala)..."
+                    }
                     try {
                         val beforeCrop = withContext(Dispatchers.Default) { CanvasPaintOps.copyRoiBitmap(bmp, roi) }
                         val maskCrop = withContext(Dispatchers.Default) { CanvasPaintOps.copyRoiBitmap(maskBitmap, roi) }
@@ -734,18 +912,43 @@ fun EditorScreen(
                         val roiDirect = withContext(Dispatchers.Default) { roiBuf.toDirectByteBuffer() }
                         val maskDirect = withContext(Dispatchers.Default) { maskBuf.toDirectByteBuffer() }
 
-                        val res = engine.repairRoi(
-                            roiDirect = roiDirect,
-                            maskDirect = maskDirect,
-                            roiW = roi.w,
-                            roiH = roi.h,
-                            mode = opts.mode,
-                            method = opts.method,
-                            threshold = opts.threshold,
-                            spread = opts.spread,
-                            seal = opts.seal,
-                            refCanvasW = bmp.width
-                        )
+                        val res = when (opts.engineMode) {
+                            RepairEngineMode.STANDARD -> engine.repairRoi(
+                                roiDirect = roiDirect,
+                                maskDirect = maskDirect,
+                                roiW = roi.w,
+                                roiH = roi.h,
+                                mode = opts.mode,
+                                method = opts.method,
+                                threshold = opts.threshold,
+                                spread = opts.spread,
+                                seal = opts.seal,
+                                refCanvasW = bmp.width
+                            )
+                            RepairEngineMode.GRADIENT_PANEL -> engine.cleanGradientPanel(
+                                roiDirect = roiDirect,
+                                maskDirect = maskDirect,
+                                roiW = roi.w,
+                                roiH = roi.h,
+                                protectFrame = opts.protectFrame,
+                                maxIters = 115
+                            )
+                            RepairEngineMode.SMART_PLUS -> engine.smartRepairAdvanced(
+                                roiDirect = roiDirect,
+                                maskDirect = maskDirect,
+                                roiW = roi.w,
+                                roiH = roi.h,
+                                mode = opts.mode,
+                                threshold = opts.threshold,
+                                spread = opts.spread,
+                                seal = opts.seal,
+                                searchRadius = opts.searchRadius,
+                                directionAngleDeg = opts.directionLine?.angleDeg,
+                                featherPx = opts.featherPx,
+                                protectFrame = opts.protectFrame,
+                                refCanvasW = bmp.width
+                            )
+                        }
 
                         when (res) {
                             is EngineResult.Failure -> {
@@ -776,7 +979,9 @@ fun EditorScreen(
                                                 beforeLayers = layers,
                                                 beforeSelectedId = selectedLayerId,
                                                 afterLayers = layers,
-                                                afterSelectedId = selectedLayerId
+                                                afterSelectedId = selectedLayerId,
+                                                beforePanels = curPanels,
+                                                beforeSelectedPanelId = curSelPanel
                                             )
                                         }
                                     }
@@ -784,7 +989,7 @@ fun EditorScreen(
                                     lastRepairSnapshot = LastRepairSnapshot(roi, beforeCrop)
                                     bitmapRevision++
                                     undoVersion++
-                                    showToast("Pemulihan selesai ($repairedPx px).")
+                                    showToast("${opts.engineMode.labelId} selesai ($repairedPx px).")
                                 }
                             }
                         }
@@ -797,8 +1002,212 @@ fun EditorScreen(
         }
     }
 
+    /** Menjalankan `Auto Ink Lokal` (`extractAutoInkAdaptive`) pada kotak seleksi `targetBox`. */
+    fun runAdaptiveAutoInkOnBox(targetBox: HarvestBox?) {
+        if (activeJob?.isActive == true) return
+        val bmp = baseBitmap
+        val box = targetBox ?: pendingRepairBox
+        if (box == null) {
+            showToast("Seret kotak di sekitar teks panel terlebih dahulu.")
+            return
+        }
+        val roiRes = RepairMaskHelper.computeHarvestRoi(box, bmp.width, bmp.height, margin = 6)
+        val roi = (roiRes as? HarvestRoiResult.Valid)?.roi ?: run {
+            showToast("Area terlalu kecil atau melampaui batas 1,9 MP.")
+            return
+        }
+        val protectFrame = repairSettings.protectFrame
+        activeJob = scope.launch {
+            busyMessage = "Mendeteksi tinta lokal adaptif..."
+            try {
+                val roiCrop = withContext(Dispatchers.Default) { CanvasPaintOps.copyRoiBitmap(bmp, roi) }
+                val roiBuf = withContext(Dispatchers.Default) { RgbaBuffer.fromBitmap(roiCrop) }
+                roiCrop.recycle()
+                val roiDirect = withContext(Dispatchers.Default) { roiBuf.toDirectByteBuffer() }
+                val outMaskDirect = java.nio.ByteBuffer.allocateDirect(roi.w * roi.h * 4)
+
+                val res = engine.extractAutoInkAdaptive(
+                    roiDirect = roiDirect,
+                    roiW = roi.w,
+                    roiH = roi.h,
+                    windowRadius = 12,
+                    contrastThreshold = 28f,
+                    protectFrame = protectFrame,
+                    outMaskDirect = outMaskDirect
+                )
+                when (res) {
+                    is EngineResult.Failure -> if (res.code != NativeStatus.ERR_CANCELLED) showToast(res.message)
+                    is EngineResult.Success -> {
+                        val info = res.data
+                        if (info.selectedPixels <= 0) {
+                            showToast("Teks kontras lokal tidak terdeteksi di kotak tersebut.")
+                        } else {
+                            outMaskDirect.rewind()
+                            val bytes = ByteArray(outMaskDirect.remaining())
+                            outMaskDirect.get(bytes)
+                            withContext(Dispatchers.Default) {
+                                CanvasPaintOps.applyRoiMaskRgba(maskBitmap, roi, bytes, replaceExistingInRoi = true)
+                            }
+                            pendingRepairBox = HarvestBox(
+                                roi.x.toDouble(),
+                                roi.y.toDouble(),
+                                (roi.x + roi.w).toDouble(),
+                                (roi.y + roi.h).toDouble()
+                            )
+                            maskRevision++
+                            showToast("Auto Ink Lokal: ${info.selectedPixels} px ditandai. Atur -1/+1 atau tekan Terapkan.")
+                        }
+                    }
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    /** Menjalankan `Kunci Warna` (`extractColorKeyMask` OKLab) pada kotak aktif atau halaman. */
+    fun runColorKeyMask() {
+        if (activeJob?.isActive == true) return
+        val bmp = baseBitmap
+        val box = pendingRepairBox ?: run {
+            if (bmp.width.toLong() * bmp.height.toLong() <= RepairMaskHelper.DEFAULT_MAX_HARVEST_PIXELS) {
+                HarvestBox(0.0, 0.0, bmp.width.toDouble(), bmp.height.toDouble())
+            } else {
+                showToast("Gambar besar: seret kotak di sekitar teks skill dulu lalu tekan Tandai.")
+                return
+            }
+        }
+        val roiRes = RepairMaskHelper.computeHarvestRoi(box, bmp.width, bmp.height, margin = 8)
+        val roi = (roiRes as? HarvestRoiResult.Valid)?.roi ?: run {
+            showToast("Area melebihi 1,9 MP. Seret kotak lebih rapat di sekitar teks skill.")
+            return
+        }
+        val opts = repairSettings
+        val seedR = (opts.colorKeyArgb ushr 16) and 0xFF
+        val seedG = (opts.colorKeyArgb ushr 8) and 0xFF
+        val seedB = opts.colorKeyArgb and 0xFF
+
+        activeJob = scope.launch {
+            busyMessage = "Menyeleksi huruf berdasarkan Kunci Warna..."
+            try {
+                val roiCrop = withContext(Dispatchers.Default) { CanvasPaintOps.copyRoiBitmap(bmp, roi) }
+                val roiBuf = withContext(Dispatchers.Default) { RgbaBuffer.fromBitmap(roiCrop) }
+                roiCrop.recycle()
+                val roiDirect = withContext(Dispatchers.Default) { roiBuf.toDirectByteBuffer() }
+                val outMaskDirect = java.nio.ByteBuffer.allocateDirect(roi.w * roi.h * 4)
+
+                val res = engine.extractColorKeyMask(
+                    roiDirect = roiDirect,
+                    roiW = roi.w,
+                    roiH = roi.h,
+                    seedR = seedR,
+                    seedG = seedG,
+                    seedB = seedB,
+                    tolerance = opts.colorKeyTolerance,
+                    edgeFeather = opts.colorKeyFeather,
+                    expandAa = true,
+                    protectFrame = opts.protectFrame,
+                    outMaskDirect = outMaskDirect
+                )
+                when (res) {
+                    is EngineResult.Failure -> if (res.code != NativeStatus.ERR_CANCELLED) showToast(res.message)
+                    is EngineResult.Success -> {
+                        val info = res.data
+                        if (info.selectedPixels <= 0) {
+                            showToast("Tidak ada piksel yang cocok dengan warna sampel. Naikkan toleransi atau ambil ulang dengan Pipet.")
+                        } else {
+                            outMaskDirect.rewind()
+                            val bytes = ByteArray(outMaskDirect.remaining())
+                            outMaskDirect.get(bytes)
+                            withContext(Dispatchers.Default) {
+                                CanvasPaintOps.applyRoiMaskRgba(maskBitmap, roi, bytes, replaceExistingInRoi = true)
+                            }
+                            pendingRepairBox = HarvestBox(
+                                roi.x.toDouble(),
+                                roi.y.toDouble(),
+                                (roi.x + roi.w).toDouble(),
+                                (roi.y + roi.h).toDouble()
+                            )
+                            maskRevision++
+                            showToast("Kunci Warna: ${info.selectedPixels} px ditandai. Tekan Terapkan.")
+                        }
+                    }
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    /** Morfologi masker cepat (`-1`, `+1`, `+2` px) tanpa me-reset mode aktif (`sticky`). */
+    fun runMorphPendingMask(radiusStep: Int) {
+        if (activeJob?.isActive == true) return
+        val box = pendingRepairBox ?: return
+        val bmp = baseBitmap
+        val pad = max(4, abs(radiusStep) + 4)
+        val x0 = floor(box.minX - pad).toInt().coerceIn(0, bmp.width - 1)
+        val y0 = floor(box.minY - pad).toInt().coerceIn(0, bmp.height - 1)
+        val x1 = ceil(box.maxX + pad).toInt().coerceIn(x0 + 1, bmp.width)
+        val y1 = ceil(box.maxY + pad).toInt().coerceIn(y0 + 1, bmp.height)
+        val roi = RoiRectDto(x0, y0, x1 - x0, y1 - y0)
+        if (roi.w.toLong() * roi.h.toLong() > RepairMaskHelper.DEFAULT_MAX_HARVEST_PIXELS) {
+            showToast("Area masker terlalu besar untuk morfologi.")
+            return
+        }
+
+        activeJob = scope.launch {
+            try {
+                val maskCrop = withContext(Dispatchers.Default) { CanvasPaintOps.copyRoiBitmap(maskBitmap, roi) }
+                val maskBuf = withContext(Dispatchers.Default) { RgbaBuffer.fromBitmap(maskCrop) }
+                maskCrop.recycle()
+                val maskDirect = withContext(Dispatchers.Default) { maskBuf.toDirectByteBuffer() }
+
+                when (val res = engine.morphMaskRgba(maskDirect, roi.w, roi.h, radiusStep)) {
+                    is EngineResult.Failure -> showToast(res.message)
+                    is EngineResult.Success -> {
+                        withContext(Dispatchers.Default) {
+                            maskBuf.copyFromDirectByteBuffer(maskDirect)
+                            CanvasPaintOps.applyRoiMaskRgba(maskBitmap, roi, maskBuf.bytes, replaceExistingInRoi = true)
+                        }
+                        if (res.data.activePixels <= 0) {
+                            clearRepairMask()
+                            showToast("Masker kosong setelah dikecilkan.")
+                        } else {
+                            if (radiusStep > 0) {
+                                pendingRepairBox = HarvestBox(
+                                    x0.toDouble(),
+                                    y0.toDouble(),
+                                    x1.toDouble(),
+                                    y1.toDouble()
+                                )
+                            }
+                            maskRevision++
+                        }
+                    }
+                }
+            } finally {
+                activeJob = null
+            }
+        }
+    }
+
     fun handleAutoInkTap(ix: Double, iy: Double) {
         if (activeJob?.isActive == true) return
+        if (repairSettings.adaptiveAutoInk) {
+            val bmp = baseBitmap
+            val halfW = (bmp.width * 0.18).coerceIn(70.0, 220.0)
+            val halfH = (bmp.height * 0.08).coerceIn(50.0, 150.0)
+            val localBox = HarvestBox(
+                (ix - halfW).coerceIn(0.0, bmp.width.toDouble()),
+                (iy - halfH).coerceIn(0.0, bmp.height.toDouble()),
+                (ix + halfW).coerceIn(0.0, bmp.width.toDouble()),
+                (iy + halfH).coerceIn(0.0, bmp.height.toDouble())
+            )
+            runAdaptiveAutoInkOnBox(localBox)
+            return
+        }
         activeJob = scope.launch {
             busyMessage = "Mendeteksi mask tinta (Auto Ink)..."
             try {
@@ -850,6 +1259,17 @@ fun EditorScreen(
         val opts = brushSettings
         val blurPad = if (opts.mode == BrushMode.PAINT) ceil(opts.size * 0.4f).toInt() + 4 else 4
         val dirtyRoi = RepairMaskHelper.strokeDirtyRoi(points, opts.size / 2f, blurPad, bmp.width, bmp.height) ?: return
+        val curPanels = panels
+        val curSelPanel = selectedPanelId
+        val strokeAnchor = if (opts.mode == BrushMode.CLONE) {
+            val resolved = CloneStampMath.resolveAnchorDst(opts.cloneAligned, cloneAlignedAnchor, points.first())
+            if (opts.cloneAligned && cloneAlignedAnchor == null) {
+                cloneAlignedAnchor = resolved
+            }
+            resolved
+        } else {
+            null
+        }
 
         scope.launch {
             val capturedBefore = withContext(Dispatchers.IO) { activeUndoManager.captureBeforeRaster(bmp, dirtyRoi) }
@@ -860,7 +1280,7 @@ fun EditorScreen(
                     val src = cloneSource ?: return@withContext
                     val snap = bmp.copy(Bitmap.Config.ARGB_8888, false)
                     try {
-                        CanvasPaintOps.paintCloneStroke(bmp, snap, points, src.first, src.second, opts)
+                        CanvasPaintOps.paintCloneStroke(bmp, snap, points, src.first, src.second, opts, anchorDst = strokeAnchor)
                     } finally {
                         snap.recycle()
                     }
@@ -874,7 +1294,9 @@ fun EditorScreen(
                         beforeLayers = layers,
                         beforeSelectedId = selectedLayerId,
                         afterLayers = layers,
-                        afterSelectedId = selectedLayerId
+                        afterSelectedId = selectedLayerId,
+                        beforePanels = curPanels,
+                        beforeSelectedPanelId = curSelPanel
                     )
                 }
             }
@@ -918,7 +1340,7 @@ fun EditorScreen(
             activeJob = null
             if (decoded != null) {
                 val rec = withContext(Dispatchers.IO) {
-                    pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                    syncPageNow()
                     if (addAsNewPage) {
                         pageManager.addPage("Halaman ${pageManager.pageCount + 1}", decoded)
                     } else {
@@ -1040,7 +1462,7 @@ fun EditorScreen(
             var failed = 0
             var downsampledCount = 0
             try {
-                pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                syncPageNow()
                 var latestRec = currentPageRec
                 uris.forEachIndexed { idx, uri ->
                     busyMessage = "Mengimpor gambar ${idx + 1}/${uris.size}..."
@@ -1080,7 +1502,7 @@ fun EditorScreen(
         activeJob = scope.launch {
             busyMessage = "Menyimpan proyek .inkora..."
             try {
-                pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                syncPageNow()
                 val saved = withContext(Dispatchers.IO) {
                     val records = pageManager.allPages()
                     val pageSnaps = records.mapIndexed { idx, rec ->
@@ -1091,7 +1513,8 @@ fun EditorScreen(
                             height = rec.height,
                             imageFile = pngFile,
                             layers = rec.layers,
-                            multiQueue = rec.multiQueue
+                            multiQueue = rec.multiQueue,
+                            panels = rec.panels
                         )
                     }
                     val snapshot = ProjectSnapshot(
@@ -1162,7 +1585,7 @@ fun EditorScreen(
         activeJob = scope.launch {
             busyMessage = "Mengekspor ${req.first.labelId}..."
             try {
-                val (bmp, shouldRecycle) = ExportManager.compositePage(baseBitmap, layers, req.first, textRenderer)
+                val (bmp, shouldRecycle) = ExportManager.compositePage(baseBitmap, layers, req.first, textRenderer, panels)
                 try {
                     val res = ExportManager.writeToDocumentUri(context, uri, bmp, req.first, req.second)
                     res.onSuccess { showToast("Berhasil diekspor (${req.first.extension.uppercase()}).") }
@@ -1187,11 +1610,11 @@ fun EditorScreen(
         }
         activeJob = scope.launch {
             try {
-                pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                syncPageNow()
                 if (!allPages || pageManager.pageCount <= 1) {
                     busyMessage = "Mengekspor ${mode.labelId}..."
                     val fileName = ExportAndDecodeSafety.buildExportFileName(projectTitle, pageIndex, pageCount, mode)
-                    val (bmp, shouldRecycle) = ExportManager.compositePage(baseBitmap, layers, mode, textRenderer)
+                    val (bmp, shouldRecycle) = ExportManager.compositePage(baseBitmap, layers, mode, textRenderer, panels)
                     try {
                         val res = ExportManager.saveToMediaStore(context, bmp, fileName, mode, quality)
                         res.onSuccess { showToast("Tersimpan ke Galeri (Pictures/Inkora/$fileName).") }
@@ -1207,7 +1630,7 @@ fun EditorScreen(
                         val rec = records[idx]
                         val wasLoaded = rec.activeBitmap != null && !rec.activeBitmap!!.isRecycled
                         val pageBmp = withContext(Dispatchers.IO) { rec.ensureLoadedBitmap() }
-                        val (comp, shouldRecycle) = ExportManager.compositePage(pageBmp, rec.layers, mode, textRenderer)
+                        val (comp, shouldRecycle) = ExportManager.compositePage(pageBmp, rec.layers, mode, textRenderer, rec.panels)
                         try {
                             val fileName = ExportAndDecodeSafety.buildExportFileName(projectTitle, idx, records.size, mode)
                             val res = ExportManager.saveToMediaStore(context, comp, fileName, mode, quality)
@@ -1235,7 +1658,7 @@ fun EditorScreen(
             busyMessage = "Menyiapkan berkas untuk dibagikan..."
             try {
                 val fileName = ExportAndDecodeSafety.buildExportFileName(projectTitle, pageIndex, pageCount, mode)
-                val (bmp, shouldRecycle) = ExportManager.compositePage(baseBitmap, layers, mode, textRenderer)
+                val (bmp, shouldRecycle) = ExportManager.compositePage(baseBitmap, layers, mode, textRenderer, panels)
                 try {
                     val intentRes = ExportManager.createShareIntent(context, bmp, fileName, mode, quality)
                     intentRes.onSuccess { chooser -> context.startActivity(chooser) }
@@ -1259,10 +1682,12 @@ fun EditorScreen(
         }
     }
 
-    // --- Fase 3A: Alat Bersih (kini juga mendukung Gaya Utama otomatis dari BubbleStyleStore!) ---
+    // --- Fase 3A: Alat Bersih ---
 
     fun handleCleanTap(ix: Double, iy: Double) {
         if (activeJob?.isActive == true) return
+        val curPanels = panels
+        val curSelPanel = selectedPanelId
         activeJob = scope.launch {
             busyMessage = if (cleanMode == BubbleCleanMode.SMART_REPAIR) "Smart Repair balon..." else "Membersihkan balon..."
             try {
@@ -1325,11 +1750,20 @@ fun EditorScreen(
                                         beforeLayers = beforeLayers,
                                         beforeSelectedId = beforeSel,
                                         afterLayers = nextLayers,
-                                        afterSelectedId = nextSel
+                                        afterSelectedId = nextSel,
+                                        beforePanels = curPanels,
+                                        beforeSelectedPanelId = curSelPanel
                                     )
                                 }
                             } else if (nextLayers != beforeLayers) {
-                                activeUndoManager.recordLayerChange(beforeLayers, beforeSel, nextLayers, nextSel)
+                                activeUndoManager.recordLayerChange(
+                                    beforeLayers = beforeLayers,
+                                    beforeSelectedId = beforeSel,
+                                    afterLayers = nextLayers,
+                                    afterSelectedId = nextSel,
+                                    beforePanels = curPanels,
+                                    beforeSelectedPanelId = curSelPanel
+                                )
                             }
                             layers = nextLayers
                             selectedLayerId = nextSel
@@ -1345,11 +1779,6 @@ fun EditorScreen(
         }
     }
 
-    /**
-     * **Auto Isi** dari antrean `Naskah` bertanda (`-`, `[`, `<`, `**`, `//`):
-     * memindai halaman otomatis jika `multiQueue` kosong, mencocokkan deterministik tanpa menggeser urutan `-`
-     * untuk `<` dan `**`, opsional membersihkan region sekaligus, lalu mencatat 1 langkah Undo.
-     */
     fun runAutoFillFromScript() {
         if (activeJob?.isActive == true) return
         val remainingEntries = scriptQueue.remainingEntries
@@ -1360,6 +1789,8 @@ fun EditorScreen(
         val bmp = baseBitmap
         val beforeLayers = layers
         val beforeSel = selectedLayerId
+        val curPanels = panels
+        val curSelPanel = selectedPanelId
         val shouldClean = autoFillCleanToo
         val matchSmall = matchSmallToRemaining
 
@@ -1410,7 +1841,7 @@ fun EditorScreen(
                     return@launch
                 }
 
-                var dirtyRoi: id.impura.inkora.nativebridge.RoiRectDto? = null
+                var dirtyRoi: RoiRectDto? = null
                 var capturedBefore: Pair<id.impura.inkora.editor.RoiPatch, java.io.File>? = null
                 if (shouldClean && plan.assignments.isNotEmpty()) {
                     busyMessage = "Membersihkan & mengisi ${plan.assignments.size} area..."
@@ -1473,11 +1904,20 @@ fun EditorScreen(
                             beforeLayers = beforeLayers,
                             beforeSelectedId = beforeSel,
                             afterLayers = nextLayers,
-                            afterSelectedId = nextSel
+                            afterSelectedId = nextSel,
+                            beforePanels = curPanels,
+                            beforeSelectedPanelId = curSelPanel
                         )
                     }
                 } else if (builtLayers.isNotEmpty() || nextLayers != beforeLayers) {
-                    activeUndoManager.recordLayerChange(beforeLayers, beforeSel, nextLayers, nextSel)
+                    activeUndoManager.recordLayerChange(
+                        beforeLayers = beforeLayers,
+                        beforeSelectedId = beforeSel,
+                        afterLayers = nextLayers,
+                        afterSelectedId = nextSel,
+                        beforePanels = curPanels,
+                        beforeSelectedPanelId = curSelPanel
+                    )
                 }
 
                 layers = nextLayers
@@ -1519,9 +1959,19 @@ fun EditorScreen(
             size = fontSize
         )
         val next = before + newLayer
-        activeUndoManager.recordLayerChange(before, beforeSel, next, newLayer.id)
+        activeUndoManager.recordLayerChange(
+            beforeLayers = before,
+            beforeSelectedId = beforeSel,
+            afterLayers = next,
+            afterSelectedId = newLayer.id,
+            beforePanels = panels,
+            beforeSelectedPanelId = selectedPanelId,
+            afterPanels = panels,
+            afterSelectedPanelId = null
+        )
         layers = next
         selectedLayerId = newLayer.id
+        selectedPanelId = null
         activeTool = EditorTool.SELECT
         manualScriptPending = manualScriptPending.filterNot { it.id == item.id }
         undoVersion++
@@ -1536,6 +1986,7 @@ fun EditorScreen(
             showProjectSheet ||
             colorPickerTarget != null ||
             showPropertiesSheet ||
+            showPanelPropertiesSheet ||
             showRepairOptionsSheet ||
             showBrushOptionsSheet ||
             showMultiQueueSheet ||
@@ -1545,6 +1996,7 @@ fun EditorScreen(
             activeTool == EditorTool.EYEDROPPER ||
             pendingRepairBox != null ||
             selectedLayerId != null ||
+            selectedPanelId != null ||
             activeTool != EditorTool.SELECT
     ) {
         when {
@@ -1557,6 +2009,7 @@ fun EditorScreen(
             showProjectSheet -> showProjectSheet = false
             colorPickerTarget != null -> colorPickerTarget = null
             showPropertiesSheet -> showPropertiesSheet = false
+            showPanelPropertiesSheet -> showPanelPropertiesSheet = false
             showRepairOptionsSheet -> showRepairOptionsSheet = false
             showBrushOptionsSheet -> showBrushOptionsSheet = false
             showMultiQueueSheet -> showMultiQueueSheet = false
@@ -1569,11 +2022,13 @@ fun EditorScreen(
             }
             pendingRepairBox != null -> clearRepairMask()
             selectedLayerId != null -> selectedLayerId = null
+            selectedPanelId != null -> selectedPanelId = null
             activeTool != EditorTool.SELECT -> activeTool = EditorTool.SELECT
         }
     }
 
     val selectedLayer = layers.firstOrNull { it.id == selectedLayerId }
+    val selectedPanel = panels.firstOrNull { it.id == selectedPanelId }
     val canUndo = remember(undoVersion, currentPageRec) { activeUndoManager.canUndo }
     val canRedo = remember(undoVersion, currentPageRec) { activeUndoManager.canRedo }
 
@@ -1664,7 +2119,7 @@ fun EditorScreen(
                                     onClick = {
                                         scope.launch {
                                             val rec = withContext(Dispatchers.IO) {
-                                                pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                                                syncPageNow()
                                                 pageManager.switchTo(pageIndex - 1)
                                             }
                                             bindActivePage(rec)
@@ -1693,7 +2148,7 @@ fun EditorScreen(
                                     onClick = {
                                         scope.launch {
                                             val rec = withContext(Dispatchers.IO) {
-                                                pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                                                syncPageNow()
                                                 pageManager.switchTo(pageIndex + 1)
                                             }
                                             bindActivePage(rec)
@@ -1727,6 +2182,8 @@ fun EditorScreen(
                                     val res = activeUndoManager.undo(baseBitmap) ?: return@IconButton
                                     layers = res.layers
                                     selectedLayerId = res.selectedLayerId
+                                    panels = res.panels
+                                    selectedPanelId = res.selectedPanelId
                                     if (res.rasterChanged) bitmapRevision++
                                     undoVersion++
                                 },
@@ -1740,6 +2197,8 @@ fun EditorScreen(
                                     val res = activeUndoManager.redo(baseBitmap) ?: return@IconButton
                                     layers = res.layers
                                     selectedLayerId = res.selectedLayerId
+                                    panels = res.panels
+                                    selectedPanelId = res.selectedPanelId
                                     if (res.rasterChanged) bitmapRevision++
                                     undoVersion++
                                 },
@@ -1786,8 +2245,14 @@ fun EditorScreen(
                                 onSettingsChange = { repairSettings = it },
                                 onToggleAutoInkPick = {
                                     autoInkPickMode = !autoInkPickMode
-                                    if (autoInkPickMode) showToast("Ketuk balon untuk menandai tinta otomatis (Auto Ink).")
+                                    if (autoInkPickMode) showToast("Ketuk balon/panel untuk menandai tinta otomatis.")
                                 },
+                                onRunAdaptiveAutoInk = { runAdaptiveAutoInkOnBox(pendingRepairBox) },
+                                onOpenColorKeyColorPicker = { colorPickerTarget = ColorTarget.COLOR_KEY },
+                                onPickColorKeyEyedropper = { startEyedropper(ColorTarget.COLOR_KEY, fromProperties = false) },
+                                onRunColorKeyMask = ::runColorKeyMask,
+                                onMorphMask = ::runMorphPendingMask,
+                                onAddRebuildPanel = ::createSystemPanelFromContext,
                                 onOpenOptions = { showRepairOptionsSheet = true },
                                 onClearMask = ::clearRepairMask,
                                 onApplyRepair = { pendingRepairBox?.let(::runHarvestRepair) },
@@ -1804,9 +2269,12 @@ fun EditorScreen(
                                 settings = brushSettings,
                                 cloneSource = cloneSource,
                                 pickingCloneSource = pickingCloneSource,
-                                onSettingsChange = {
-                                    brushSettings = it
-                                    if (it.mode == BrushMode.PAINT) pickingCloneSource = false
+                                onSettingsChange = { next ->
+                                    if (next.cloneAligned != brushSettings.cloneAligned) {
+                                        cloneAlignedAnchor = null
+                                    }
+                                    brushSettings = next
+                                    if (next.mode == BrushMode.PAINT) pickingCloneSource = false
                                 },
                                 onOpenColorPicker = { colorPickerTarget = ColorTarget.BRUSH },
                                 onPickEyedropper = { startEyedropper(ColorTarget.BRUSH, fromProperties = false) },
@@ -1853,7 +2321,37 @@ fun EditorScreen(
                                 }
                             }
                         }
-                        EditorTool.SELECT, EditorTool.TEXT -> Unit
+                        EditorTool.SELECT, EditorTool.TEXT -> {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(InkoraShade)
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AssistChip(
+                                    onClick = ::createSystemPanelFromContext,
+                                    leadingIcon = { Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    label = { Text("+ Panel Sistem") }
+                                )
+                                if (selectedPanel != null) {
+                                    AssistChip(
+                                        onClick = { showPanelPropertiesSheet = true },
+                                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        label = { Text("Edit Panel") }
+                                    )
+                                }
+                                if (selectedLayer != null) {
+                                    AssistChip(
+                                        onClick = { showPropertiesSheet = true },
+                                        leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                        label = { Text("Properti Teks") }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1861,7 +2359,6 @@ fun EditorScreen(
         },
         bottomBar = {
             if (!isFullscreenPreview) {
-            // Bottom bar scrollable horizontal dengan gradien tepi halus agar tidak terasa terpotong di layar HP sempit
             val bottomScrollState = rememberScrollState()
             Surface(tonalElevation = 3.dp, shadowElevation = 6.dp, color = Color.White) {
                 Box(
@@ -1910,10 +2407,13 @@ fun EditorScreen(
                         BottomToolTab(
                             label = "Properti",
                             icon = Icons.Default.Tune,
-                            selected = showPropertiesSheet,
+                            selected = showPropertiesSheet || showPanelPropertiesSheet,
                             onClick = {
-                                if (selectedLayer != null) showPropertiesSheet = true
-                                else showToast("Pilih atau tambah layer teks terlebih dahulu.")
+                                when {
+                                    selectedLayer != null -> showPropertiesSheet = true
+                                    selectedPanel != null -> showPanelPropertiesSheet = true
+                                    else -> showToast("Pilih layer teks atau panel sistem terlebih dahulu.")
+                                }
                             }
                         )
                         BottomToolTab(
@@ -1968,11 +2468,15 @@ fun EditorScreen(
                 layers = layers,
                 renderedLayers = renderedLayers,
                 selectedLayerId = selectedLayerId,
+                panels = panels,
+                renderedPanels = renderedPanels,
+                selectedPanelId = selectedPanelId,
                 activeTool = activeTool,
                 repairSettings = repairSettings,
                 autoInkPickMode = autoInkPickMode,
                 brushSettings = brushSettings,
                 cloneSource = cloneSource,
+                cloneAlignedAnchor = cloneAlignedAnchor,
                 pickingCloneSource = pickingCloneSource,
                 multiRegions = multiQueue,
                 multiSettings = multiSettings,
@@ -1982,22 +2486,50 @@ fun EditorScreen(
                 textRenderer = textRenderer,
                 onSelectLayer = { id ->
                     selectedLayerId = id
-                    if (id != null) activeTool = EditorTool.SELECT
+                    if (id != null) {
+                        selectedPanelId = null
+                        activeTool = EditorTool.SELECT
+                    }
                 },
                 onOpenLayerProperties = { id ->
                     selectedLayerId = id
+                    selectedPanelId = null
                     activeTool = EditorTool.SELECT
                     showPropertiesSheet = true
                 },
+                onSelectPanel = { id ->
+                    selectedPanelId = id
+                    if (id != null) {
+                        selectedLayerId = null
+                        activeTool = EditorTool.SELECT
+                    }
+                },
+                onOpenPanelProperties = { id ->
+                    selectedPanelId = id
+                    selectedLayerId = null
+                    activeTool = EditorTool.SELECT
+                    showPanelPropertiesSheet = true
+                },
+                onUpdatePanelLive = { updated, coalesceKey -> applyPanelEdit(updated, coalesceKey) },
                 onCleanTap = ::handleCleanTap,
                 onAddTextTap = { ix, iy ->
                     val before = layers
                     val beforeSel = selectedLayerId
                     val newLayer = TextLayer(text = "Teks baru", x = ix, y = iy)
                     val next = before + newLayer
-                    activeUndoManager.recordLayerChange(before, beforeSel, next, newLayer.id)
+                    activeUndoManager.recordLayerChange(
+                        beforeLayers = before,
+                        beforeSelectedId = beforeSel,
+                        afterLayers = next,
+                        afterSelectedId = newLayer.id,
+                        beforePanels = panels,
+                        beforeSelectedPanelId = selectedPanelId,
+                        afterPanels = panels,
+                        afterSelectedPanelId = null
+                    )
                     layers = next
                     selectedLayerId = newLayer.id
+                    selectedPanelId = null
                     activeTool = EditorTool.SELECT
                     showPropertiesSheet = true
                     undoVersion++
@@ -2018,21 +2550,35 @@ fun EditorScreen(
                     }
                 },
                 onRepairRectFinished = { x0, y0, x1, y1 ->
-                    CanvasPaintOps.drawMaskRect(maskBitmap, x0, y0, x1, y1)
-                    maskRevision++
                     val rectBox = HarvestBox(
                         min(x0, x1).toDouble().coerceIn(0.0, baseBitmap.width.toDouble()),
                         min(y0, y1).toDouble().coerceIn(0.0, baseBitmap.height.toDouble()),
                         max(x0, x1).toDouble().coerceIn(0.0, baseBitmap.width.toDouble()),
                         max(y0, y1).toDouble().coerceIn(0.0, baseBitmap.height.toDouble())
                     )
-                    val merged = pendingRepairBox?.merge(rectBox) ?: rectBox
-                    pendingRepairBox = merged
-                    if (!repairSettings.combineStrokes) runHarvestRepair(merged)
+                    if (repairSettings.adaptiveAutoInk) {
+                        if (!repairSettings.combineStrokes) clearRepairMask()
+                        runAdaptiveAutoInkOnBox(rectBox)
+                    } else if (repairSettings.colorKeyMode) {
+                        if (!repairSettings.combineStrokes) clearRepairMask()
+                        pendingRepairBox = pendingRepairBox?.merge(rectBox) ?: rectBox
+                        runColorKeyMask()
+                    } else {
+                        CanvasPaintOps.drawMaskRect(maskBitmap, x0, y0, x1, y1)
+                        maskRevision++
+                        val merged = pendingRepairBox?.merge(rectBox) ?: rectBox
+                        pendingRepairBox = merged
+                        if (!repairSettings.combineStrokes) runHarvestRepair(merged)
+                    }
+                },
+                onRepairDirectionFinished = { dirLine ->
+                    repairSettings = repairSettings.copy(directionLine = dirLine, directionPickMode = false)
+                    showToast("Arah Smart+ diatur (${dirLine.angleDeg.roundToInt()}°).")
                 },
                 onAutoInkTap = ::handleAutoInkTap,
                 onPickCloneSource = { sx, sy ->
                     cloneSource = sx to sy
+                    cloneAlignedAnchor = null
                     pickingCloneSource = false
                     showToast("Titik sumber kloning diatur (${sx.roundToInt()}, ${sy.roundToInt()}).")
                 },
@@ -2046,8 +2592,11 @@ fun EditorScreen(
                     eyedropperTarget = null
                     if (reopenPropertiesAfterEyedropper && selectedLayerId != null) {
                         showPropertiesSheet = true
+                    } else if (reopenPanelPropertiesAfterEyedropper && selectedPanelId != null) {
+                        showPanelPropertiesSheet = true
                     }
                     reopenPropertiesAfterEyedropper = false
+                    reopenPanelPropertiesAfterEyedropper = false
                     showToast("Warna $hex dipakai.")
                 },
                 onUpdateLayerLive = { updated, coalesceKey -> applyLayerEdit(updated, coalesceKey) },
@@ -2492,8 +3041,8 @@ fun EditorScreen(
     }
 
     if (showPagesSheet) {
-        val summaries = remember(pagesVersion, layers.size, multiQueue.size) {
-            pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+        val summaries = remember(pagesVersion, layers.size, panels.size, multiQueue.size) {
+            syncPageNow()
             pageManager.summaries()
         }
         PagesSheet(
@@ -2501,7 +3050,7 @@ fun EditorScreen(
             onSelectPage = { targetIdx ->
                 scope.launch {
                     val rec = withContext(Dispatchers.IO) {
-                        pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                        syncPageNow()
                         pageManager.switchTo(targetIdx)
                     }
                     bindActivePage(rec)
@@ -2514,7 +3063,7 @@ fun EditorScreen(
             onAddPracticePage = {
                 scope.launch {
                     val rec = withContext(Dispatchers.IO) {
-                        pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                        syncPageNow()
                         val demo = DemoPages.createPracticePage(fontManager)
                         pageManager.addPage("Latihan Multi V5", demo)
                     }
@@ -2525,7 +3074,7 @@ fun EditorScreen(
             onDuplicateCurrent = {
                 scope.launch {
                     val rec = withContext(Dispatchers.IO) {
-                        pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                        syncPageNow()
                         pageManager.duplicateCurrentPage()
                     }
                     bindActivePage(rec)
@@ -2535,7 +3084,7 @@ fun EditorScreen(
             onDeletePage = { delIdx ->
                 scope.launch {
                     val rec = withContext(Dispatchers.IO) {
-                        pageManager.syncActiveState(layers, selectedLayerId, multiQueue)
+                        syncPageNow()
                         pageManager.deletePage(delIdx)
                     }
                     if (rec != null) {
@@ -2548,7 +3097,50 @@ fun EditorScreen(
         )
     }
 
-    // --- Sheet Properti Tipografi & Pemilih Warna ---
+    // --- Sheet Properti Panel Sistem, Tipografi & Pemilih Warna ---
+
+    if (showPanelPropertiesSheet && selectedPanel != null) {
+        PanelPropertiesSheet(
+            panel = selectedPanel,
+            maxPageW = (baseBitmap.width * 1.2).roundToInt(),
+            maxPageH = (baseBitmap.height * 1.2).roundToInt(),
+            onUpdate = { nextPanel, key -> applyPanelEdit(nextPanel, key) },
+            onSampleFromBackdrop = {
+                val (topC, botC) = PanelRenderer.sampleBackdropGradient(
+                    baseBitmap,
+                    selectedPanel.x,
+                    selectedPanel.y,
+                    selectedPanel.w,
+                    selectedPanel.h
+                )
+                applyPanelEdit(selectedPanel.copy(colorTopArgb = topC, colorBottomArgb = botC))
+                showToast("Warna gradasi disampel dari latar.")
+            },
+            onPickTopColor = { colorPickerTarget = ColorTarget.PANEL_TOP },
+            onPickBottomColor = { colorPickerTarget = ColorTarget.PANEL_BOTTOM },
+            onPickBorderColor = { colorPickerTarget = ColorTarget.PANEL_BORDER },
+            onPickGlowColor = { colorPickerTarget = ColorTarget.PANEL_GLOW },
+            onDelete = {
+                val beforeP = panels
+                val nextP = beforeP.filterNot { it.id == selectedPanel.id }
+                activeUndoManager.recordLayerChange(
+                    beforeLayers = layers,
+                    beforeSelectedId = selectedLayerId,
+                    afterLayers = layers,
+                    afterSelectedId = selectedLayerId,
+                    beforePanels = beforeP,
+                    beforeSelectedPanelId = selectedPanel.id,
+                    afterPanels = nextP,
+                    afterSelectedPanelId = null
+                )
+                panels = nextP
+                selectedPanelId = null
+                showPanelPropertiesSheet = false
+                undoVersion++
+            },
+            onDismiss = { showPanelPropertiesSheet = false }
+        )
+    }
 
     if (showPropertiesSheet && selectedLayer != null) {
         ModalBottomSheet(onDismissRequest = { showPropertiesSheet = false }) {
@@ -2567,7 +3159,14 @@ fun EditorScreen(
                 onDelete = {
                     val before = layers
                     val next = before.filterNot { it.id == selectedLayer.id }
-                    activeUndoManager.recordLayerChange(before, selectedLayer.id, next, null)
+                    activeUndoManager.recordLayerChange(
+                        beforeLayers = before,
+                        beforeSelectedId = selectedLayer.id,
+                        afterLayers = next,
+                        afterSelectedId = null,
+                        beforePanels = panels,
+                        beforeSelectedPanelId = selectedPanelId
+                    )
                     layers = next
                     selectedLayerId = null
                     showPropertiesSheet = false
@@ -2578,27 +3177,46 @@ fun EditorScreen(
     }
 
     val activeColorTarget = colorPickerTarget
-    if (activeColorTarget != null && (activeColorTarget == ColorTarget.BRUSH || selectedLayer != null)) {
-        val currentArgb = when (activeColorTarget) {
-            ColorTarget.FILL -> selectedLayer!!.colorArgb
-            ColorTarget.FILL_GRADIENT -> selectedLayer!!.gradientToArgb
-            ColorTarget.STROKE -> selectedLayer!!.strokeColorArgb
-            ColorTarget.STROKE_GRADIENT -> selectedLayer!!.strokeGradientToArgb
-            ColorTarget.SHADOW -> selectedLayer!!.shadowColorArgb
+    if (activeColorTarget != null) {
+        val isPanelColor = activeColorTarget == ColorTarget.PANEL_TOP ||
+            activeColorTarget == ColorTarget.PANEL_BOTTOM ||
+            activeColorTarget == ColorTarget.PANEL_BORDER ||
+            activeColorTarget == ColorTarget.PANEL_GLOW
+        val currentArgb: Int? = when (activeColorTarget) {
+            ColorTarget.FILL -> selectedLayer?.colorArgb
+            ColorTarget.FILL_GRADIENT_MID -> selectedLayer?.gradientMidArgb
+            ColorTarget.FILL_GRADIENT -> selectedLayer?.gradientToArgb
+            ColorTarget.STROKE -> selectedLayer?.strokeColorArgb
+            ColorTarget.STROKE_GRADIENT -> selectedLayer?.strokeGradientToArgb
+            ColorTarget.STROKE2 -> selectedLayer?.stroke2ColorArgb
+            ColorTarget.GLOW -> selectedLayer?.glowColorArgb
+            ColorTarget.EXTRUDE -> selectedLayer?.extrudeColorArgb
+            ColorTarget.SHADOW -> selectedLayer?.shadowColorArgb
             ColorTarget.BRUSH -> brushSettings.colorArgb
+            ColorTarget.COLOR_KEY -> repairSettings.colorKeyArgb
+            ColorTarget.PANEL_TOP -> selectedPanel?.colorTopArgb
+            ColorTarget.PANEL_BOTTOM -> selectedPanel?.colorBottomArgb
+            ColorTarget.PANEL_BORDER -> selectedPanel?.borderColorArgb
+            ColorTarget.PANEL_GLOW -> selectedPanel?.glowColorArgb
         }
-        ColorPickerSheet(
-            title = activeColorTarget.title,
-            initialArgb = currentArgb,
-            onDismiss = { colorPickerTarget = null },
-            onColorSelected = { argb -> applyColorToTarget(activeColorTarget, argb) },
-            onPickEyedropper = {
-                startEyedropper(
-                    target = activeColorTarget,
-                    fromProperties = activeColorTarget != ColorTarget.BRUSH
-                )
-            }
-        )
+        if (currentArgb != null) {
+            ColorPickerSheet(
+                title = activeColorTarget.title,
+                initialArgb = currentArgb,
+                onDismiss = { colorPickerTarget = null },
+                onColorSelected = { argb -> applyColorToTarget(activeColorTarget, argb) },
+                onPickEyedropper = {
+                    val isTextColor = !isPanelColor &&
+                        activeColorTarget != ColorTarget.BRUSH &&
+                        activeColorTarget != ColorTarget.COLOR_KEY
+                    startEyedropper(
+                        target = activeColorTarget,
+                        fromProperties = isTextColor,
+                        fromPanelProperties = isPanelColor
+                    )
+                }
+            )
+        }
     }
 }
 
@@ -2654,6 +3272,7 @@ private fun TextPropertiesSheetContent(
     onDelete: () -> Unit
 ) {
     val selectedFontLabel = InkoraFontManager.displayLabel(layer.fontFamily)
+    var subTab by remember { mutableStateOf(TextPropSubTab.BASIC) }
 
     Column(
         modifier = Modifier
@@ -2669,303 +3288,478 @@ private fun TextPropertiesSheetContent(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text("Properti Teks", style = MaterialTheme.typography.titleMedium)
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Default.Delete, contentDescription = "Hapus layer", tint = InkoraDanger)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                InkoraSegmentedControl(
+                    options = TextPropSubTab.entries.map { SegmentedOption(it, it.label) },
+                    selected = subTab,
+                    onSelect = { subTab = it }
+                )
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = "Hapus layer", tint = InkoraDanger)
+                }
             }
         }
 
+        // Kotak isi dialog selalu tampil di bagian atas agar cepat diedit kapan saja
         OutlinedTextField(
             value = layer.text,
             onValueChange = { txt -> onUpdate(layer.copy(text = txt, rows = null), "text_${layer.id}", true) },
-            label = { Text("Isi dialog") },
+            label = { Text("Isi dialog / skill") },
             minLines = 2,
             maxLines = 4,
             modifier = Modifier.fillMaxWidth()
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Font:", style = MaterialTheme.typography.labelLarge)
-                Surface(color = Color(0xFFE0E8FF), shape = RoundedCornerShape(8.dp)) {
-                    Text(
-                        text = selectedFontLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = InkoraBlue,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-            TextButton(onClick = onImportFont) { Text("+ Impor TTF/OTF") }
-        }
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            fonts.forEach { family ->
-                val active = layer.fontFamily.equals(family, ignoreCase = true) ||
-                    (InkoraFontManager.resolveAinzFont(layer.fontFamily)?.spec?.fileName == family)
-                val displayName = InkoraFontManager.displayLabel(family)
-                val realSublabel = InkoraFontManager.realNameSublabel(family)
-                val previewFontFamily = remember(family) {
-                    runCatching {
-                        androidx.compose.ui.text.font.FontFamily(
-                            fontManager.resolveTypeface(family, bold = false, italic = false)
-                        )
-                    }.getOrNull()
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (active) Color(0xFFE0E8FF) else Color.White,
-                    border = BorderStroke(
-                        width = if (active) 1.5.dp else 1.dp,
-                        color = if (active) InkoraBlue else Color(0xFFCBD5E1)
-                    ),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable { onReflow(layer.copy(fontFamily = family)) }
+        when (subTab) {
+            TextPropSubTab.BASIC -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        Text(
-                            text = displayName,
-                            fontFamily = previewFontFamily,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = if (active) InkoraBlue else InkoraInk,
-                            maxLines = 1
-                        )
-                        if (realSublabel != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Font:", style = MaterialTheme.typography.labelLarge)
+                        Surface(color = Color(0xFFE0E8FF), shape = RoundedCornerShape(8.dp)) {
                             Text(
-                                text = realSublabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = InkoraMuted,
-                                maxLines = 1
+                                text = selectedFontLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = InkoraBlue,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                             )
                         }
                     }
+                    TextButton(onClick = onImportFont) { Text("+ Impor TTF/OTF") }
                 }
-            }
-        }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    fonts.forEach { family ->
+                        val active = layer.fontFamily.equals(family, ignoreCase = true) ||
+                            (InkoraFontManager.resolveAinzFont(layer.fontFamily)?.spec?.fileName == family)
+                        val displayName = InkoraFontManager.displayLabel(family)
+                        val realSublabel = InkoraFontManager.realNameSublabel(family)
+                        val previewFontFamily = remember(family) {
+                            runCatching {
+                                androidx.compose.ui.text.font.FontFamily(
+                                    fontManager.resolveTypeface(family, bold = false, italic = false)
+                                )
+                            }.getOrNull()
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (active) Color(0xFFE0E8FF) else Color.White,
+                            border = BorderStroke(
+                                width = if (active) 1.5.dp else 1.dp,
+                                color = if (active) InkoraBlue else Color(0xFFCBD5E1)
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onReflow(layer.copy(fontFamily = family)) }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = displayName,
+                                    fontFamily = previewFontFamily,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (active) InkoraBlue else InkoraInk,
+                                    maxLines = 1
+                                )
+                                if (realSublabel != null) {
+                                    Text(
+                                        text = realSublabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = InkoraMuted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
-        Text("Ukuran: ${layer.size} px", style = MaterialTheme.typography.bodySmall)
-        Slider(
-            value = layer.size.toFloat(),
-            onValueChange = { onUpdate(layer.copy(size = it.roundToInt(), rows = null), "size_${layer.id}", false) },
-            valueRange = 8f..120f
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilterChip(
-                selected = layer.bold,
-                onClick = { onUpdate(layer.copy(bold = !layer.bold, rows = null), null, true) },
-                label = { Icon(Icons.Default.FormatBold, contentDescription = "Tebal", modifier = Modifier.size(18.dp)) }
-            )
-            FilterChip(
-                selected = layer.italic,
-                onClick = { onUpdate(layer.copy(italic = !layer.italic, rows = null), null, true) },
-                label = { Icon(Icons.Default.FormatItalic, contentDescription = "Miring", modifier = Modifier.size(18.dp)) }
-            )
-            FilterChip(
-                selected = layer.underline,
-                onClick = { onUpdate(layer.copy(underline = !layer.underline), null, false) },
-                label = { Icon(Icons.Default.FormatUnderlined, contentDescription = "Garis bawah", modifier = Modifier.size(18.dp)) }
-            )
-            FilterChip(
-                selected = layer.allCaps,
-                onClick = { onUpdate(layer.copy(allCaps = !layer.allCaps, rows = null), null, true) },
-                label = { Text("AA", fontWeight = FontWeight.Bold) }
-            )
-            Spacer(Modifier.width(4.dp))
-            listOf(
-                TextAlignMode.LEFT to Icons.AutoMirrored.Filled.FormatAlignLeft,
-                TextAlignMode.CENTER to Icons.Default.FormatAlignCenter,
-                TextAlignMode.RIGHT to Icons.AutoMirrored.Filled.FormatAlignRight
-            ).forEach { (mode, icon) ->
-                FilterChip(
-                    selected = layer.align == mode,
-                    onClick = { onUpdate(layer.copy(align = mode), null, false) },
-                    label = { Icon(icon, contentDescription = mode.labelId, modifier = Modifier.size(18.dp)) }
+                Text("Ukuran: ${layer.size} px", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = layer.size.toFloat(),
+                    onValueChange = { onUpdate(layer.copy(size = it.roundToInt(), rows = null), "size_${layer.id}", false) },
+                    valueRange = 8f..140f
                 )
-            }
-        }
 
-        Text(
-            "Jarak baris: ${layer.leading}%  •  Spasi huruf: ${layer.tracking}  •  Opasitas: ${layer.opacity}%",
-            style = MaterialTheme.typography.bodySmall
-        )
-        Slider(
-            value = layer.leading.toFloat(),
-            onValueChange = { onUpdate(layer.copy(leading = it.roundToInt(), rows = null), "lead_${layer.id}", true) },
-            valueRange = 80f..180f
-        )
-        Slider(
-            value = layer.tracking.toFloat(),
-            onValueChange = { onUpdate(layer.copy(tracking = it.roundToInt(), rows = null), "track_${layer.id}", true) },
-            valueRange = -10f..40f
-        )
-        Slider(
-            value = layer.opacity.toFloat(),
-            onValueChange = { onUpdate(layer.copy(opacity = it.roundToInt()), "opac_${layer.id}", false) },
-            valueRange = 10f..100f
-        )
-
-        HorizontalDivider(color = InkoraBorder)
-
-        Text("Pola Baris (Typeset)", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextFlow.entries.forEach { flow ->
-                FilterChip(
-                    selected = layer.flow == flow,
-                    onClick = { onReflow(layer.copy(flow = flow)) },
-                    label = { Text(flow.labelId) }
-                )
-            }
-        }
-        if (layer.flow != TextFlow.MANUAL) {
-            Text(
-                if (layer.rowCount == 0) "Target baris: Otomatis" else "Target baris: ${layer.rowCount} baris",
-                style = MaterialTheme.typography.bodySmall
-            )
-            Slider(
-                value = layer.rowCount.toFloat(),
-                onValueChange = { onReflow(layer.copy(rowCount = it.roundToInt())) },
-                valueRange = 0f..16f,
-                steps = 15
-            )
-        }
-        OutlinedButton(onClick = { onReflow(layer) }, modifier = Modifier.fillMaxWidth()) {
-            Text("Susun ulang teks otomatis")
-        }
-
-        HorizontalDivider(color = InkoraBorder)
-
-        Text("Warna, Stroke & Bayangan", style = MaterialTheme.typography.labelLarge)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            ColorChipButton("Teks", layer.colorArgb) { onOpenColorPicker(ColorTarget.FILL) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Gradasi", style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.width(6.dp))
-                Switch(checked = layer.gradient, onCheckedChange = { onUpdate(layer.copy(gradient = it), null, false) })
-            }
-            if (layer.gradient) {
-                ColorChipButton("Akhir", layer.gradientToArgb) { onOpenColorPicker(ColorTarget.FILL_GRADIENT) }
-            }
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Stroke", style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.width(6.dp))
-                Switch(checked = layer.stroke, onCheckedChange = { onUpdate(layer.copy(stroke = it), null, false) })
-            }
-            if (layer.stroke) {
-                ColorChipButton("Tepi", layer.strokeColorArgb) { onOpenColorPicker(ColorTarget.STROKE) }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Gradasi", style = MaterialTheme.typography.bodySmall)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = layer.bold,
+                        onClick = { onUpdate(layer.copy(bold = !layer.bold, rows = null), null, true) },
+                        label = { Icon(Icons.Default.FormatBold, contentDescription = "Tebal", modifier = Modifier.size(18.dp)) }
+                    )
+                    FilterChip(
+                        selected = layer.italic,
+                        onClick = { onUpdate(layer.copy(italic = !layer.italic, rows = null), null, true) },
+                        label = { Icon(Icons.Default.FormatItalic, contentDescription = "Miring", modifier = Modifier.size(18.dp)) }
+                    )
+                    FilterChip(
+                        selected = layer.underline,
+                        onClick = { onUpdate(layer.copy(underline = !layer.underline), null, false) },
+                        label = { Icon(Icons.Default.FormatUnderlined, contentDescription = "Garis bawah", modifier = Modifier.size(18.dp)) }
+                    )
+                    FilterChip(
+                        selected = layer.allCaps,
+                        onClick = { onUpdate(layer.copy(allCaps = !layer.allCaps, rows = null), null, true) },
+                        label = { Text("AA", fontWeight = FontWeight.Bold) }
+                    )
                     Spacer(Modifier.width(4.dp))
-                    Switch(checked = layer.strokeGradient, onCheckedChange = { onUpdate(layer.copy(strokeGradient = it), null, false) })
+                    listOf(
+                        TextAlignMode.LEFT to Icons.AutoMirrored.Filled.FormatAlignLeft,
+                        TextAlignMode.CENTER to Icons.Default.FormatAlignCenter,
+                        TextAlignMode.RIGHT to Icons.AutoMirrored.Filled.FormatAlignRight
+                    ).forEach { (mode, icon) ->
+                        FilterChip(
+                            selected = layer.align == mode,
+                            onClick = { onUpdate(layer.copy(align = mode), null, false) },
+                            label = { Icon(icon, contentDescription = mode.labelId, modifier = Modifier.size(18.dp)) }
+                        )
+                    }
                 }
-                if (layer.strokeGradient) {
-                    ColorChipButton("Akhir", layer.strokeGradientToArgb) { onOpenColorPicker(ColorTarget.STROKE_GRADIENT) }
+
+                Text(
+                    "Jarak baris: ${layer.leading}%  •  Spasi huruf: ${layer.tracking}  •  Opasitas: ${layer.opacity}%",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Slider(
+                    value = layer.leading.toFloat(),
+                    onValueChange = { onUpdate(layer.copy(leading = it.roundToInt(), rows = null), "lead_${layer.id}", true) },
+                    valueRange = 80f..180f
+                )
+                Slider(
+                    value = layer.tracking.toFloat(),
+                    onValueChange = { onUpdate(layer.copy(tracking = it.roundToInt(), rows = null), "track_${layer.id}", true) },
+                    valueRange = -10f..40f
+                )
+                Slider(
+                    value = layer.opacity.toFloat(),
+                    onValueChange = { onUpdate(layer.copy(opacity = TextEffectLimits.clampOpacity(it.roundToInt())), "opac_${layer.id}", false) },
+                    valueRange = 5f..100f
+                )
+
+                Text("Mode Blend Layer", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LayerBlendMode.entries.forEach { bm ->
+                        FilterChip(
+                            selected = layer.blendMode == bm,
+                            onClick = { onUpdate(layer.copy(blendMode = bm), null, false) },
+                            label = { Text(bm.labelId) }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = InkoraBorder)
+
+                Text("Pola Baris (Typeset)", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextFlow.entries.forEach { flow ->
+                        FilterChip(
+                            selected = layer.flow == flow,
+                            onClick = { onReflow(layer.copy(flow = flow)) },
+                            label = { Text(flow.labelId) }
+                        )
+                    }
+                }
+                if (layer.flow != TextFlow.MANUAL) {
+                    Text(
+                        if (layer.rowCount == 0) "Target baris: Otomatis" else "Target baris: ${layer.rowCount} baris",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Slider(
+                        value = layer.rowCount.toFloat(),
+                        onValueChange = { onReflow(layer.copy(rowCount = it.roundToInt())) },
+                        valueRange = 0f..16f,
+                        steps = 15
+                    )
+                }
+                OutlinedButton(onClick = { onReflow(layer) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Susun ulang teks otomatis")
                 }
             }
-        }
-        if (layer.stroke) {
-            Text("Tebal stroke: ${layer.strokeSize} px", style = MaterialTheme.typography.bodySmall)
-            Slider(
-                value = layer.strokeSize.toFloat(),
-                onValueChange = { onUpdate(layer.copy(strokeSize = it.roundToInt()), "stroke_${layer.id}", false) },
-                valueRange = 1f..20f
-            )
-        }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Bayangan", style = MaterialTheme.typography.bodySmall)
-                Spacer(Modifier.width(6.dp))
-                Switch(checked = layer.shadow, onCheckedChange = { onUpdate(layer.copy(shadow = it), null, false) })
-            }
-            if (layer.shadow) {
-                ColorChipButton("Warna", layer.shadowColorArgb) { onOpenColorPicker(ColorTarget.SHADOW) }
-            }
-        }
-
-        HorizontalDivider(color = InkoraBorder)
-
-        Text("Efek Lengkung (Warp Rust)", style = MaterialTheme.typography.labelLarge)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            WarpKind.entries.forEach { kind ->
-                FilterChip(
-                    selected = layer.warp == kind,
-                    onClick = { onUpdate(layer.copy(warp = kind), null, true) },
-                    label = { Text(warpLabelIndonesian(kind)) }
-                )
-            }
-        }
-        if (layer.warp != WarpKind.NONE) {
-            Text("Lengkungan: ${layer.bend}%", style = MaterialTheme.typography.bodySmall)
-            Slider(
-                value = layer.bend.toFloat(),
-                onValueChange = { onUpdate(layer.copy(bend = it.roundToInt()), "bend_${layer.id}", true) },
-                valueRange = -100f..100f
-            )
-        }
-
-        HorizontalDivider(color = InkoraBorder)
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column {
-                Text("Perspektif 4 Sudut", style = MaterialTheme.typography.labelLarge)
-                Text("Tarik 4 titik sudut langsung di kanvas", style = MaterialTheme.typography.bodySmall, color = InkoraMuted)
-            }
-            Switch(
-                checked = layer.quad != null,
-                onCheckedChange = { on ->
-                    onUpdate(layer.copy(quad = if (on) TextLayer.defaultQuad() else null), null, false)
+            TextPropSubTab.EFFECTS -> {
+                Text("Warna & Gradasi Isi (2–3 Warna)", style = MaterialTheme.typography.labelLarge)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ColorChipButton(if (layer.gradient) "Awal" else "Teks", layer.colorArgb) {
+                        onOpenColorPicker(ColorTarget.FILL)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Gradasi", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.width(6.dp))
+                        Switch(checked = layer.gradient, onCheckedChange = { onUpdate(layer.copy(gradient = it), null, false) })
+                    }
+                    if (layer.gradient) {
+                        InkoraToggleChip(
+                            label = "3 Warna",
+                            checked = layer.gradientMidEnabled,
+                            onClick = { onUpdate(layer.copy(gradientMidEnabled = !layer.gradientMidEnabled), null, false) }
+                        )
+                        if (layer.gradientMidEnabled) {
+                            ColorChipButton("Tengah", layer.gradientMidArgb) {
+                                onOpenColorPicker(ColorTarget.FILL_GRADIENT_MID)
+                            }
+                        }
+                        ColorChipButton("Akhir", layer.gradientToArgb) {
+                            onOpenColorPicker(ColorTarget.FILL_GRADIENT)
+                        }
+                    }
                 }
-            )
-        }
-        if (layer.quad != null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(
-                    onClick = {
-                        onUpdate(layer.copy(quad = doubleArrayOf(-0.5, -0.27, 0.5, -0.65, 0.5, 0.65, -0.5, 0.27)), null, false)
+                if (layer.gradient) {
+                    Text("Sudut gradasi: ${layer.gradientAngle.roundToInt()}°", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = layer.gradientAngle,
+                        onValueChange = { onUpdate(layer.copy(gradientAngle = it), "gangle_${layer.id}", false) },
+                        valueRange = 0f..360f
+                    )
+                }
+
+                HorizontalDivider(color = InkoraBorder)
+
+                Text("Stroke Dalam (Stroke 1)", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Aktif", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.width(6.dp))
+                        Switch(checked = layer.stroke, onCheckedChange = { onUpdate(layer.copy(stroke = it), null, false) })
+                    }
+                    if (layer.stroke) {
+                        ColorChipButton("Tepi 1", layer.strokeColorArgb) { onOpenColorPicker(ColorTarget.STROKE) }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Gradasi", style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.width(4.dp))
+                            Switch(checked = layer.strokeGradient, onCheckedChange = { onUpdate(layer.copy(strokeGradient = it), null, false) })
+                        }
+                        if (layer.strokeGradient) {
+                            ColorChipButton("Akhir", layer.strokeGradientToArgb) { onOpenColorPicker(ColorTarget.STROKE_GRADIENT) }
+                        }
+                    }
+                }
+                if (layer.stroke) {
+                    Text("Tebal Stroke 1: ${layer.strokeSize} px", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = layer.strokeSize.toFloat(),
+                        onValueChange = { onUpdate(layer.copy(strokeSize = it.roundToInt()), "stroke_${layer.id}", false) },
+                        valueRange = 1f..24f
+                    )
+                }
+
+                HorizontalDivider(color = InkoraBorder)
+
+                Text("Dual Stroke Terluar (Stroke 2)", style = MaterialTheme.typography.labelLarge)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Aktif", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.width(6.dp))
+                        Switch(checked = layer.stroke2, onCheckedChange = { onUpdate(layer.copy(stroke2 = it), null, false) })
+                    }
+                    if (layer.stroke2) {
+                        ColorChipButton("Tepi Luar", layer.stroke2ColorArgb) { onOpenColorPicker(ColorTarget.STROKE2) }
+                    }
+                }
+                if (layer.stroke2) {
+                    Text("Tebal Stroke 2: ${layer.stroke2Size} px", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = layer.stroke2Size.toFloat(),
+                        onValueChange = {
+                            onUpdate(layer.copy(stroke2Size = TextEffectLimits.clampStroke2Size(it.roundToInt())), "stroke2_${layer.id}", false)
+                        },
+                        valueRange = 1f..28f
+                    )
+                }
+
+                HorizontalDivider(color = InkoraBorder)
+
+                Text("Outer Glow (Pendar Neon)", style = MaterialTheme.typography.labelLarge)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Aktif", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.width(6.dp))
+                        Switch(checked = layer.glow, onCheckedChange = { onUpdate(layer.copy(glow = it), null, false) })
+                    }
+                    if (layer.glow) {
+                        ColorChipButton("Warna Glow", layer.glowColorArgb) { onOpenColorPicker(ColorTarget.GLOW) }
+                    }
+                }
+                if (layer.glow) {
+                    Text(
+                        "Radius glow: ${layer.glowRadius.roundToInt()} px  •  Opasitas: ${layer.glowOpacity}%",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Slider(
+                        value = layer.glowRadius,
+                        onValueChange = { onUpdate(layer.copy(glowRadius = TextEffectLimits.clampGlowRadius(it)), "glowr_${layer.id}", false) },
+                        valueRange = 1f..56f
+                    )
+                    Slider(
+                        value = layer.glowOpacity.toFloat(),
+                        onValueChange = { onUpdate(layer.copy(glowOpacity = TextEffectLimits.clampOpacity(it.roundToInt())), "glowo_${layer.id}", false) },
+                        valueRange = 5f..100f
+                    )
+                }
+
+                HorizontalDivider(color = InkoraBorder)
+
+                Text("3D Extrude / Long Shadow", style = MaterialTheme.typography.labelLarge)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Langkah 3D: ${layer.extrudeSteps}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    if (layer.extrudeSteps > 0) {
+                        ColorChipButton("Warna 3D", layer.extrudeColorArgb) { onOpenColorPicker(ColorTarget.EXTRUDE) }
+                    }
+                }
+                Slider(
+                    value = layer.extrudeSteps.toFloat(),
+                    onValueChange = {
+                        onUpdate(layer.copy(extrudeSteps = TextEffectLimits.clampExtrudeSteps(it.roundToInt())), "exts_${layer.id}", false)
                     },
-                    label = { Text("Kiri") }
+                    valueRange = 0f..32f
                 )
-                AssistChip(
-                    onClick = {
-                        onUpdate(layer.copy(quad = doubleArrayOf(-0.32, -0.58, 0.32, -0.58, 0.6, 0.58, -0.6, 0.58)), null, false)
-                    },
-                    label = { Text("Atas") }
+                if (layer.extrudeSteps > 0) {
+                    Text(
+                        "Arah 3D: X=${String.format("%.1f", layer.extrudeOffsetX)} px  •  Y=${String.format("%.1f", layer.extrudeOffsetY)} px",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Slider(
+                        value = layer.extrudeOffsetX,
+                        onValueChange = { onUpdate(layer.copy(extrudeOffsetX = TextEffectLimits.clampExtrudeOffset(it)), "extx_${layer.id}", false) },
+                        valueRange = -8f..8f
+                    )
+                    Slider(
+                        value = layer.extrudeOffsetY,
+                        onValueChange = { onUpdate(layer.copy(extrudeOffsetY = TextEffectLimits.clampExtrudeOffset(it)), "exty_${layer.id}", false) },
+                        valueRange = -8f..8f
+                    )
+                }
+
+                HorizontalDivider(color = InkoraBorder)
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Bayangan Jatuh", style = MaterialTheme.typography.bodySmall)
+                        Spacer(Modifier.width(6.dp))
+                        Switch(checked = layer.shadow, onCheckedChange = { onUpdate(layer.copy(shadow = it), null, false) })
+                    }
+                    if (layer.shadow) {
+                        ColorChipButton("Warna", layer.shadowColorArgb) { onOpenColorPicker(ColorTarget.SHADOW) }
+                    }
+                }
+            }
+
+            TextPropSubTab.SHAPE -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Skala & Kemiringan Huruf", style = MaterialTheme.typography.labelLarge)
+                    TextButton(
+                        onClick = {
+                            onUpdate(layer.copy(horizontalScale = 1f, verticalScale = 1f, skewX = 0f), null, false)
+                        }
+                    ) {
+                        Text("Reset Skala")
+                    }
+                }
+                Text("Skala Horizontal: ${(layer.horizontalScale * 100).roundToInt()}%", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = layer.horizontalScale,
+                    onValueChange = { onUpdate(layer.copy(horizontalScale = TextEffectLimits.clampScale(it)), "hscale_${layer.id}", false) },
+                    valueRange = 0.50f..2.00f
                 )
-                AssistChip(
-                    onClick = {
-                        onUpdate(layer.copy(quad = doubleArrayOf(-0.5, -0.65, 0.5, -0.27, 0.5, 0.27, -0.5, 0.65)), null, false)
-                    },
-                    label = { Text("Kanan") }
+                Text("Skala Vertikal: ${(layer.verticalScale * 100).roundToInt()}%", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = layer.verticalScale,
+                    onValueChange = { onUpdate(layer.copy(verticalScale = TextEffectLimits.clampScale(it)), "vscale_${layer.id}", false) },
+                    valueRange = 0.50f..2.00f
                 )
-                AssistChip(
-                    onClick = { onUpdate(layer.copy(quad = TextLayer.defaultQuad()), null, false) },
-                    label = { Text("Reset") }
+                Text("Kemiringan (Skew X): ${String.format("%.2f", layer.skewX)}", style = MaterialTheme.typography.bodySmall)
+                Slider(
+                    value = layer.skewX,
+                    onValueChange = { onUpdate(layer.copy(skewX = TextEffectLimits.clampSkewX(it)), "skew_${layer.id}", false) },
+                    valueRange = -0.60f..0.60f
                 )
+
+                HorizontalDivider(color = InkoraBorder)
+
+                Text("Efek Lengkung (Warp Rust)", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WarpKind.entries.forEach { kind ->
+                        FilterChip(
+                            selected = layer.warp == kind,
+                            onClick = { onUpdate(layer.copy(warp = kind), null, true) },
+                            label = { Text(warpLabelIndonesian(kind)) }
+                        )
+                    }
+                }
+                if (layer.warp != WarpKind.NONE) {
+                    Text("Lengkungan: ${layer.bend}%", style = MaterialTheme.typography.bodySmall)
+                    Slider(
+                        value = layer.bend.toFloat(),
+                        onValueChange = { onUpdate(layer.copy(bend = it.roundToInt()), "bend_${layer.id}", true) },
+                        valueRange = -100f..100f
+                    )
+                }
+
+                HorizontalDivider(color = InkoraBorder)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("Perspektif 4 Sudut", style = MaterialTheme.typography.labelLarge)
+                        Text("Tarik 4 titik sudut langsung di kanvas", style = MaterialTheme.typography.bodySmall, color = InkoraMuted)
+                    }
+                    Switch(
+                        checked = layer.quad != null,
+                        onCheckedChange = { on ->
+                            onUpdate(layer.copy(quad = if (on) TextLayer.defaultQuad() else null), null, false)
+                        }
+                    )
+                }
+                if (layer.quad != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AssistChip(
+                            onClick = {
+                                onUpdate(layer.copy(quad = doubleArrayOf(-0.5, -0.27, 0.5, -0.65, 0.5, 0.65, -0.5, 0.27)), null, false)
+                            },
+                            label = { Text("Kiri") }
+                        )
+                        AssistChip(
+                            onClick = {
+                                onUpdate(layer.copy(quad = doubleArrayOf(-0.32, -0.58, 0.32, -0.58, 0.6, 0.58, -0.6, 0.58)), null, false)
+                            },
+                            label = { Text("Atas") }
+                        )
+                        AssistChip(
+                            onClick = {
+                                onUpdate(layer.copy(quad = doubleArrayOf(-0.5, -0.65, 0.5, -0.27, 0.5, 0.27, -0.5, 0.65)), null, false)
+                            },
+                            label = { Text("Kanan") }
+                        )
+                        AssistChip(
+                            onClick = { onUpdate(layer.copy(quad = TextLayer.defaultQuad()), null, false) },
+                            label = { Text("Reset") }
+                        )
+                    }
+                }
             }
         }
 

@@ -8,12 +8,14 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import id.impura.inkora.ui.editor.PanelRenderer
 import id.impura.inkora.ui.editor.TextRenderer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -169,7 +171,8 @@ object ExportManager {
         }
 
     /**
-     * Komposit 1 halaman pada **resolusi penuh** sesuai [mode].
+     * Komposit 1 halaman pada **resolusi penuh** sesuai [mode] (termasuk [PanelLayer] di bawah [TextLayer]
+     * dan `LayerBlendMode` via `PorterDuff.Mode` yang aman pada API 26–35).
      * Mengembalikan `(bitmap, shouldRecycleAfterUse)` — untuk `PNG_BG_ONLY`, langsung memakai
      * `baseBitmap` tanpa salinan tambahan (`shouldRecycleAfterUse = false`).
      */
@@ -177,7 +180,8 @@ object ExportManager {
         baseBitmap: Bitmap,
         layers: List<TextLayer>,
         mode: ExportMode,
-        textRenderer: TextRenderer
+        textRenderer: TextRenderer,
+        panels: List<PanelLayer> = emptyList()
     ): Pair<Bitmap, Boolean> {
         coroutineContext.ensureActive()
         if (mode == ExportMode.PNG_BG_ONLY) {
@@ -192,6 +196,29 @@ object ExportManager {
             if (mode != ExportMode.PNG_TEXT_ONLY) {
                 canvas.drawBitmap(baseBitmap, 0f, 0f, null)
             }
+            val panelPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            for (panel in panels) {
+                coroutineContext.ensureActive()
+                if (!panel.visible) continue
+                val renderedPanel = withContext(Dispatchers.Default) {
+                    PanelRenderer.renderPanel(panel)
+                } ?: continue
+                try {
+                    canvas.save()
+                    canvas.translate(panel.x.toFloat(), panel.y.toFloat())
+                    val dst = RectF(
+                        renderedPanel.left,
+                        renderedPanel.top,
+                        renderedPanel.left + renderedPanel.width,
+                        renderedPanel.top + renderedPanel.height
+                    )
+                    canvas.drawBitmap(renderedPanel.bitmap, null, dst, panelPaint)
+                    canvas.restore()
+                } finally {
+                    if (!renderedPanel.bitmap.isRecycled) renderedPanel.bitmap.recycle()
+                }
+            }
+
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
             for (layer in layers) {
                 coroutineContext.ensureActive()
@@ -201,6 +228,11 @@ object ExportManager {
                 } ?: continue
                 try {
                     paint.alpha = ((layer.opacity.coerceIn(0, 100) * 255) / 100).coerceIn(0, 255)
+                    paint.xfermode = if (layer.blendMode == LayerBlendMode.NORMAL) {
+                        null
+                    } else {
+                        PorterDuffXfermode(layer.blendMode.toPorterDuffMode())
+                    }
                     canvas.save()
                     canvas.translate(layer.x.toFloat(), layer.y.toFloat())
                     if (layer.angle != 0f) canvas.rotate(layer.angle)
@@ -213,6 +245,7 @@ object ExportManager {
                     canvas.drawBitmap(rendered.bitmap, null, dst, paint)
                     canvas.restore()
                 } finally {
+                    paint.xfermode = null
                     if (!rendered.bitmap.isRecycled) rendered.bitmap.recycle()
                 }
             }

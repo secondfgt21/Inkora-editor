@@ -29,7 +29,8 @@ data class ProjectPageSnapshot(
     /** Berkas gambar PNG/JPG di disk yang akan di-encode Base64 secara streaming (tanpa muat RAM). */
     val imageFile: File,
     val layers: List<TextLayer>,
-    val multiQueue: List<QueuedRegion> = emptyList()
+    val multiQueue: List<QueuedRegion> = emptyList(),
+    val panels: List<PanelLayer> = emptyList()
 )
 
 data class ProjectSnapshot(
@@ -46,7 +47,8 @@ data class LoadedPageData(
     val height: Int,
     val imageFile: File,
     val layers: List<TextLayer>,
-    val multiQueue: List<QueuedRegion>
+    val multiQueue: List<QueuedRegion>,
+    val panels: List<PanelLayer> = emptyList()
 )
 
 data class LoadedProjectData(
@@ -60,7 +62,7 @@ data class LoadedProjectData(
  * Penyimpanan & pembacaan berkas proyek `.inkora` secara **streaming murni** (bebas OOM).
  *
  * - Kompatibel dua arah dengan berkas `.inkora` dari Inkora Web V5 (`title`, `at`, `script`,
- *   `line`, `pages[].{name, w, h, src, layers[]}`) sekaligus menyimpan `multi[]` mobile.
+ *   `line`, `pages[].{name, w, h, src, layers[]}`) sekaligus menyimpan `multi[]` & `panels[]` mobile.
  * - Data URL Base64 gambar (`src`) di-encode & di-decode langsung antara berkas sementara di
  *   `cacheDir` dan stream I/O — **tidak pernah memuat seluruh Base64 gambar ke satu `String` di RAM**.
  * - Field `thumb` dari versi web dilewati karakter-demi-karakter (`skipValue`) tanpa alokasi heap.
@@ -95,6 +97,11 @@ object ProjectStorage {
                 page.layers.forEachIndexed { li, layer ->
                     if (li > 0) writer.write(",")
                     writeLayerJson(writer, layer)
+                }
+                writer.write("],\"panels\":[")
+                page.panels.forEachIndexed { pi, panel ->
+                    if (pi > 0) writer.write(",")
+                    writePanelJson(writer, panel)
                 }
                 writer.write("],\"multi\":[")
                 page.multiQueue.forEachIndexed { mi, reg ->
@@ -188,6 +195,7 @@ object ProjectStorage {
         var h = 0
         var imageFile: File? = null
         val layers = ArrayList<TextLayer>()
+        val panels = ArrayList<PanelLayer>()
         val multi = ArrayList<QueuedRegion>()
 
         if (reader.peekNonWs() != '}') {
@@ -209,6 +217,16 @@ object ProjectStorage {
                         if (reader.peekNonWs() != ']') {
                             while (true) {
                                 readLayerObject(reader)?.let { layers.add(it) }
+                                if (reader.peekNonWs() == ',') reader.readChar() else break
+                            }
+                        }
+                        reader.expectChar(']')
+                    }
+                    "panels" -> {
+                        reader.expectChar('[')
+                        if (reader.peekNonWs() != ']') {
+                            while (true) {
+                                readPanelObject(reader)?.let { panels.add(it) }
                                 if (reader.peekNonWs() == ',') reader.readChar() else break
                             }
                         }
@@ -238,7 +256,7 @@ object ProjectStorage {
         ) {
             error("Dimensi halaman \"$name\" ($w×$h) melampaui batas aman 43 MP / 32.767 px.")
         }
-        return LoadedPageData(name, w, h, img, layers, multi)
+        return LoadedPageData(name, w, h, img, layers, multi, panels)
     }
 
     private fun readLayerObject(reader: StreamingJsonReader): TextLayer? {
@@ -265,6 +283,8 @@ object ProjectStorage {
         var opacity = 100
         var colorArgb = 0xFF1B2336.toInt()
         var gradient = false
+        var gradientMidEnabled = false
+        var gradientMidArgb = 0xFF12A8CB.toInt()
         var gradientToArgb = 0xFF305FF1.toInt()
         var gradientAngle = 90f
         var stroke = false
@@ -273,11 +293,26 @@ object ProjectStorage {
         var strokeGradient = false
         var strokeGradientToArgb = 0xFF121429.toInt()
         var strokeGradientAngle = 90f
+        var stroke2 = false
+        var stroke2Size = 4
+        var stroke2ColorArgb = 0xFF000000.toInt()
+        var glow = false
+        var glowColorArgb = 0xFF00E5FF.toInt()
+        var glowRadius = 10f
+        var glowOpacity = 85
+        var extrudeSteps = 0
+        var extrudeOffsetX = 1.5f
+        var extrudeOffsetY = 1.5f
+        var extrudeColorArgb = 0xFF121429.toInt()
         var shadow = false
         var shadowColorArgb = 0x99000000.toInt()
         var shadowBlur = 4f
         var shadowX = 2f
         var shadowY = 2f
+        var blendMode = LayerBlendMode.NORMAL
+        var horizontalScale = 1f
+        var verticalScale = 1f
+        var skewX = 0f
         var flow = TextFlow.AUTO
         var rowCount = 0
         var coverage = 76
@@ -313,9 +348,11 @@ object ProjectStorage {
                         "right" -> TextAlignMode.RIGHT
                         else -> TextAlignMode.CENTER
                     }
-                    "opacity" -> opacity = reader.readNumber().toInt().coerceIn(0, 100)
+                    "opacity" -> opacity = TextEffectLimits.clampOpacity(reader.readNumber().toInt())
                     "color" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> colorArgb = c } }
                     "gradient" -> gradient = reader.readBoolean()
+                    "gradientMidEnabled" -> gradientMidEnabled = reader.readBoolean()
+                    "gradientMid" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> gradientMidArgb = c } }
                     "gradientTo" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> gradientToArgb = c } }
                     "gradientAngle" -> gradientAngle = reader.readNumber().toFloat()
                     "stroke" -> stroke = reader.readBoolean()
@@ -324,6 +361,17 @@ object ProjectStorage {
                     "strokeGradient" -> strokeGradient = reader.readBoolean()
                     "strokeGradientTo" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> strokeGradientToArgb = c } }
                     "strokeGradientAngle" -> strokeGradientAngle = reader.readNumber().toFloat()
+                    "stroke2" -> stroke2 = reader.readBoolean()
+                    "stroke2Size" -> stroke2Size = TextEffectLimits.clampStroke2Size(reader.readNumber().toInt())
+                    "stroke2Color" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> stroke2ColorArgb = c } }
+                    "glow" -> glow = reader.readBoolean()
+                    "glowColor" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> glowColorArgb = c } }
+                    "glowRadius" -> glowRadius = TextEffectLimits.clampGlowRadius(reader.readNumber().toFloat())
+                    "glowOpacity" -> glowOpacity = TextEffectLimits.clampOpacity(reader.readNumber().toInt())
+                    "extrudeSteps" -> extrudeSteps = TextEffectLimits.clampExtrudeSteps(reader.readNumber().toInt())
+                    "extrudeOffsetX" -> extrudeOffsetX = TextEffectLimits.clampExtrudeOffset(reader.readNumber().toFloat())
+                    "extrudeOffsetY" -> extrudeOffsetY = TextEffectLimits.clampExtrudeOffset(reader.readNumber().toFloat())
+                    "extrudeColor" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> extrudeColorArgb = c } }
                     "shadow" -> shadow = reader.readBoolean()
                     "shadowColor" -> reader.readNullableString()?.let {
                         parseHexToArgb(it)?.let { c -> shadowColorArgb = (0x99 shl 24) or (c and 0x00FFFFFF) }
@@ -335,6 +383,10 @@ object ProjectStorage {
                         shadowY = v
                     }
                     "shadowY" -> shadowY = reader.readNumber().toFloat().coerceIn(-150f, 150f)
+                    "blendMode" -> blendMode = LayerBlendMode.fromJsName(reader.readNullableString().orEmpty())
+                    "horizontalScale" -> horizontalScale = TextEffectLimits.clampScale(reader.readNumber().toFloat())
+                    "verticalScale" -> verticalScale = TextEffectLimits.clampScale(reader.readNumber().toFloat())
+                    "skewX" -> skewX = TextEffectLimits.clampSkewX(reader.readNumber().toFloat())
                     "flow" -> flow = TextFlow.fromJsName(reader.readNullableString().orEmpty())
                     "rowCount" -> rowCount = reader.readNumber().toInt().coerceIn(0, 16)
                     "coverage" -> coverage = reader.readNumber().toInt().coerceIn(55, 94)
@@ -377,6 +429,8 @@ object ProjectStorage {
             opacity = opacity,
             colorArgb = colorArgb,
             gradient = gradient,
+            gradientMidEnabled = gradientMidEnabled,
+            gradientMidArgb = gradientMidArgb,
             gradientToArgb = gradientToArgb,
             gradientAngle = gradientAngle,
             stroke = stroke,
@@ -385,11 +439,26 @@ object ProjectStorage {
             strokeGradient = strokeGradient,
             strokeGradientToArgb = strokeGradientToArgb,
             strokeGradientAngle = strokeGradientAngle,
+            stroke2 = stroke2,
+            stroke2Size = stroke2Size,
+            stroke2ColorArgb = stroke2ColorArgb,
+            glow = glow,
+            glowColorArgb = glowColorArgb,
+            glowRadius = glowRadius,
+            glowOpacity = glowOpacity,
+            extrudeSteps = extrudeSteps,
+            extrudeOffsetX = extrudeOffsetX,
+            extrudeOffsetY = extrudeOffsetY,
+            extrudeColorArgb = extrudeColorArgb,
             shadow = shadow,
             shadowColorArgb = shadowColorArgb,
             shadowBlur = shadowBlur,
             shadowX = shadowX,
             shadowY = shadowY,
+            blendMode = blendMode,
+            horizontalScale = horizontalScale,
+            verticalScale = verticalScale,
+            skewX = skewX,
             flow = flow,
             rowCount = rowCount,
             coverage = coverage,
@@ -608,10 +677,14 @@ object ProjectStorage {
         w.write(",\"bold\":${l.bold},\"italic\":${l.italic},\"underline\":${l.underline},\"allCaps\":${l.allCaps}")
         w.write(",\"leading\":${l.leading},\"tracking\":${l.tracking},\"align\":\"$alignStr\"")
         w.write(",\"opacity\":${l.opacity},\"color\":\"${argbToHex(l.colorArgb)}\"")
-        w.write(",\"gradient\":${l.gradient},\"gradientTo\":\"${argbToHex(l.gradientToArgb)}\",\"gradientAngle\":${l.gradientAngle}")
+        w.write(",\"gradient\":${l.gradient},\"gradientMidEnabled\":${l.gradientMidEnabled},\"gradientMid\":\"${argbToHex(l.gradientMidArgb)}\",\"gradientTo\":\"${argbToHex(l.gradientToArgb)}\",\"gradientAngle\":${l.gradientAngle}")
         w.write(",\"stroke\":${l.stroke},\"strokeSize\":${l.strokeSize},\"strokeColor\":\"${argbToHex(l.strokeColorArgb)}\"")
         w.write(",\"strokeGradient\":${l.strokeGradient},\"strokeGradientTo\":\"${argbToHex(l.strokeGradientToArgb)}\",\"strokeGradientAngle\":${l.strokeGradientAngle}")
+        w.write(",\"stroke2\":${l.stroke2},\"stroke2Size\":${l.stroke2Size},\"stroke2Color\":\"${argbToHex(l.stroke2ColorArgb)}\"")
+        w.write(",\"glow\":${l.glow},\"glowColor\":\"${argbToHex(l.glowColorArgb)}\",\"glowRadius\":${l.glowRadius},\"glowOpacity\":${l.glowOpacity}")
+        w.write(",\"extrudeSteps\":${l.extrudeSteps},\"extrudeOffsetX\":${l.extrudeOffsetX},\"extrudeOffsetY\":${l.extrudeOffsetY},\"extrudeColor\":\"${argbToHex(l.extrudeColorArgb)}\"")
         w.write(",\"shadow\":${l.shadow},\"shadowColor\":\"${argbToHex(l.shadowColorArgb)}\",\"blur\":${l.shadowBlur},\"offset\":${l.shadowX},\"shadowY\":${l.shadowY}")
+        w.write(",\"blendMode\":\"${l.blendMode.jsName}\",\"horizontalScale\":${l.horizontalScale},\"verticalScale\":${l.verticalScale},\"skewX\":${l.skewX}")
         w.write(",\"flow\":\"${l.flow.jsName}\",\"rowCount\":${l.rowCount},\"coverage\":${l.coverage}")
         w.write(",\"warp\":\"${l.warp.jsName}\",\"bend\":${l.bend},\"angle\":${l.angle},\"visible\":${l.visible}")
         w.write(",\"kind\":\"${l.kind.jsName}\",\"quad\":")
@@ -631,6 +704,101 @@ object ProjectStorage {
             w.write("}")
         }
         w.write("}")
+    }
+
+    private fun writePanelJson(w: Writer, p: PanelLayer) {
+        w.write("{\"id\":")
+        writeJsonString(w, p.id)
+        w.write(",\"x\":${p.x},\"y\":${p.y},\"w\":${p.w},\"h\":${p.h}")
+        w.write(",\"cornerStyle\":\"${p.cornerStyle.jsName}\",\"cornerRadius\":${p.cornerRadius}")
+        w.write(",\"colorTop\":\"${argbToHex(p.colorTopArgb)}\",\"colorBottom\":\"${argbToHex(p.colorBottomArgb)}\",\"gradientAngle\":${p.gradientAngle}")
+        w.write(",\"glassOpacity\":${p.glassOpacity}")
+        w.write(",\"borderWidth\":${p.borderWidth},\"borderColor\":\"${argbToHex(p.borderColorArgb)}\"")
+        w.write(",\"glowRadius\":${p.glowRadius},\"glowColor\":\"${argbToHex(p.glowColorArgb)}\",\"glowOpacity\":${p.glowOpacity}")
+        w.write(",\"scanlineEnabled\":${p.scanlineEnabled},\"scanlineSpacing\":${p.scanlineSpacing},\"scanlineOpacity\":${p.scanlineOpacity}")
+        w.write(",\"visible\":${p.visible}}")
+    }
+
+    private fun readPanelObject(reader: StreamingJsonReader): PanelLayer? {
+        if (reader.peekNonWs() != '{') {
+            reader.skipValue()
+            return null
+        }
+        reader.readChar()
+        var id = UUID.randomUUID().toString()
+        var x = 180.0
+        var y = 180.0
+        var w = 360.0
+        var h = 200.0
+        var cornerStyle = PanelCornerStyle.BEVEL_45
+        var cornerRadius = 18f
+        var colorTopArgb = 0xFF133B70.toInt()
+        var colorBottomArgb = 0xFF091B3A.toInt()
+        var gradientAngle = 90f
+        var glassOpacity = 82
+        var borderWidth = 2.5f
+        var borderColorArgb = 0xFF38BDF8.toInt()
+        var glowRadius = 12f
+        var glowColorArgb = 0xFF0EA5E9.toInt()
+        var glowOpacity = 65
+        var scanlineEnabled = true
+        var scanlineSpacing = 6
+        var scanlineOpacity = 16
+        var visible = true
+
+        if (reader.peekNonWs() != '}') {
+            while (true) {
+                val key = reader.readString()
+                reader.expectChar(':')
+                when (key) {
+                    "id" -> id = reader.readNullableString()?.takeIf { it.isNotBlank() } ?: id
+                    "x" -> x = reader.readNumber()
+                    "y" -> y = reader.readNumber()
+                    "w" -> w = reader.readNumber().coerceAtLeast(16.0)
+                    "h" -> h = reader.readNumber().coerceAtLeast(16.0)
+                    "cornerStyle" -> cornerStyle = PanelCornerStyle.fromJsName(reader.readNullableString().orEmpty())
+                    "cornerRadius" -> cornerRadius = reader.readNumber().toFloat().coerceIn(0f, 300f)
+                    "colorTop" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> colorTopArgb = c } }
+                    "colorBottom" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> colorBottomArgb = c } }
+                    "gradientAngle" -> gradientAngle = reader.readNumber().toFloat()
+                    "glassOpacity" -> glassOpacity = TextEffectLimits.clampOpacity(reader.readNumber().toInt())
+                    "borderWidth" -> borderWidth = reader.readNumber().toFloat().coerceIn(0f, 40f)
+                    "borderColor" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> borderColorArgb = c } }
+                    "glowRadius" -> glowRadius = TextEffectLimits.clampGlowRadius(reader.readNumber().toFloat())
+                    "glowColor" -> reader.readNullableString()?.let { parseHexToArgb(it)?.let { c -> glowColorArgb = c } }
+                    "glowOpacity" -> glowOpacity = TextEffectLimits.clampOpacity(reader.readNumber().toInt())
+                    "scanlineEnabled" -> scanlineEnabled = reader.readBoolean()
+                    "scanlineSpacing" -> scanlineSpacing = reader.readNumber().toInt().coerceIn(2, 40)
+                    "scanlineOpacity" -> scanlineOpacity = TextEffectLimits.clampOpacity(reader.readNumber().toInt())
+                    "visible" -> visible = reader.readBoolean()
+                    else -> reader.skipValue()
+                }
+                if (reader.peekNonWs() == ',') reader.readChar() else break
+            }
+        }
+        reader.expectChar('}')
+        return PanelLayer(
+            id = id,
+            x = x,
+            y = y,
+            w = w,
+            h = h,
+            cornerStyle = cornerStyle,
+            cornerRadius = cornerRadius,
+            colorTopArgb = colorTopArgb,
+            colorBottomArgb = colorBottomArgb,
+            gradientAngle = gradientAngle,
+            glassOpacity = glassOpacity,
+            borderWidth = borderWidth,
+            borderColorArgb = borderColorArgb,
+            glowRadius = glowRadius,
+            glowColorArgb = glowColorArgb,
+            glowOpacity = glowOpacity,
+            scanlineEnabled = scanlineEnabled,
+            scanlineSpacing = scanlineSpacing,
+            scanlineOpacity = scanlineOpacity,
+            visible = visible
+        )
     }
 
     private fun writeQueuedRegionJson(w: Writer, r: QueuedRegion) {
