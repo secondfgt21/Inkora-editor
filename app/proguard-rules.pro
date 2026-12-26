@@ -11,3 +11,6 @@
 -keep class id.impura.inkora.engine.PremultipliedRgbaBuffer { *; }
 -keep class id.impura.inkora.engine.WarpRenderResult { *; }
 -keep class id.impura.inkora.engine.AutoInkMaskOutput { *; }
+
+# Pertahankan kelas ONNX Runtime Android (JNI & OrtSession) untuk inpainting LaMa offline.
+-keep class ai.onnxruntime.** { *; }
