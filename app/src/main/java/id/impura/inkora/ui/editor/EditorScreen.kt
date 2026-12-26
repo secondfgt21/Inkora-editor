@@ -107,6 +107,9 @@ import id.impura.inkora.editor.AppUpdater
 import id.impura.inkora.editor.ArchitectureContracts
 import id.impura.inkora.editor.RemoteVersionInfo
 import id.impura.inkora.editor.UpdateCheckResult
+import id.impura.inkora.ai.LamaInpaintEngine
+import id.impura.inkora.ai.LamaModelManager
+import id.impura.inkora.ai.LamaModelStatus
 import id.impura.inkora.editor.BatchProcessOutcome
 import id.impura.inkora.editor.BrushMode
 import id.impura.inkora.editor.BrushSettings
@@ -304,6 +307,17 @@ fun EditorScreen(
     var downloadedApkFile by remember { mutableStateOf<File?>(null) }
     var needsInstallPermission by remember { mutableStateOf(false) }
     var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
+
+    // State Model AI Offline (LaMa ONNX)
+    var lamaModelInfo by remember { mutableStateOf(LamaModelManager.getModelInfo(context)) }
+    var showLamaModelDialog by remember { mutableStateOf(false) }
+    var lamaDialogFromRepair by remember { mutableStateOf(true) }
+    var isDownloadingLama by remember { mutableStateOf(false) }
+    var lamaDownloadPercent by remember { mutableIntStateOf(0) }
+    var lamaDownloadedBytes by remember { mutableStateOf(0L) }
+    var lamaTotalBytes by remember { mutableStateOf(LamaModelManager.DEFAULT_MODEL_SIZE_BYTES) }
+    var lamaDialogError by remember { mutableStateOf<String?>(null) }
+    var lamaDownloadJob by remember { mutableStateOf<Job?>(null) }
 
     var showPropertiesSheet by remember { mutableStateOf(false) }
     var showPanelPropertiesSheet by remember { mutableStateOf(false) }
@@ -881,6 +895,69 @@ fun EditorScreen(
         if (activeJob?.isActive == true) return
         val bmp = baseBitmap
         val opts = repairSettings
+
+        if (opts.engineMode == RepairEngineMode.AI_LAMA) {
+            val modelFile = LamaModelManager.getModelFile(context)
+            if (LamaModelManager.evaluateModelStatus(modelFile, isDownloadingLama) != LamaModelStatus.READY) {
+                lamaDialogFromRepair = true
+                lamaDialogError = null
+                showLamaModelDialog = true
+                return
+            }
+            val curPanels = panels
+            val curSelPanel = selectedPanelId
+            activeJob = scope.launch {
+                busyMessage = "Memproses AI LaMa..."
+                try {
+                    val res = LamaInpaintEngine.inpaintMaskedRegion(
+                        baseBitmap = bmp,
+                        maskBitmap = maskBitmap,
+                        modelFile = modelFile,
+                        onStage = { stage -> busyMessage = stage }
+                    )
+                    res.onFailure { err ->
+                        showToast(err.message ?: "Gagal menjalankan AI LaMa.")
+                    }.onSuccess { out ->
+                        val roi = out.dirtyRoi
+                        val beforeCrop = withContext(Dispatchers.Default) { CanvasPaintOps.copyRoiBitmap(bmp, roi) }
+                        val capturedBefore = withContext(Dispatchers.IO) {
+                            activeUndoManager.captureBeforeRaster(bmp, roi)
+                        }
+                        withContext(Dispatchers.Default) {
+                            val px = IntArray(roi.w * roi.h)
+                            out.bitmap.getPixels(px, 0, roi.w, roi.x, roi.y, roi.w, roi.h)
+                            bmp.setPixels(px, 0, roi.w, roi.x, roi.y, roi.w, roi.h)
+                            out.bitmap.recycle()
+                        }
+                        clearRepairMask()
+                        if (capturedBefore != null) {
+                            withContext(Dispatchers.IO) {
+                                activeUndoManager.commitRasterChange(
+                                    imageAfter = bmp,
+                                    capturedBefore = capturedBefore,
+                                    beforeLayers = layers,
+                                    beforeSelectedId = selectedLayerId,
+                                    afterLayers = layers,
+                                    afterSelectedId = selectedLayerId,
+                                    beforePanels = curPanels,
+                                    beforeSelectedPanelId = curSelPanel
+                                )
+                            }
+                        }
+                        lastRepairSnapshot?.recycle()
+                        lastRepairSnapshot = LastRepairSnapshot(roi, beforeCrop)
+                        bitmapRevision++
+                        undoVersion++
+                        showToast("AI LaMa selesai (${out.maskedPixels} px dipulihkan).")
+                    }
+                } finally {
+                    busyMessage = null
+                    activeJob = null
+                }
+            }
+            return
+        }
+
         val marginPx = if (opts.engineMode == RepairEngineMode.GRADIENT_PANEL) 28 else RepairMaskHelper.DEFAULT_HARVEST_MARGIN_PX
         val roiRes = RepairMaskHelper.computeHarvestRoi(box, bmp.width, bmp.height, margin = marginPx)
         when (roiRes) {
@@ -901,6 +978,7 @@ fun EditorScreen(
                         RepairEngineMode.STANDARD -> "Memulihkan area (${repairMethodLabel(opts.method)})..."
                         RepairEngineMode.GRADIENT_PANEL -> "Membersihkan panel gradasi 2D..."
                         RepairEngineMode.SMART_PLUS -> "Memulihkan area (Smart+ multi-skala)..."
+                        RepairEngineMode.AI_LAMA -> "Memproses AI LaMa..."
                     }
                     try {
                         val beforeCrop = withContext(Dispatchers.Default) { CanvasPaintOps.copyRoiBitmap(bmp, roi) }
@@ -933,7 +1011,7 @@ fun EditorScreen(
                                 protectFrame = opts.protectFrame,
                                 maxIters = 115
                             )
-                            RepairEngineMode.SMART_PLUS -> engine.smartRepairAdvanced(
+                            RepairEngineMode.SMART_PLUS, RepairEngineMode.AI_LAMA -> engine.smartRepairAdvanced(
                                 roiDirect = roiDirect,
                                 maskDirect = maskDirect,
                                 roiW = roi.w,
@@ -1056,6 +1134,71 @@ fun EditorScreen(
                             )
                             maskRevision++
                             showToast("Auto Ink Lokal: ${info.selectedPixels} px ditandai. Atur -1/+1 atau tekan Terapkan.")
+                        }
+                    }
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    /** Menjalankan detektor `Teks Outline` (`extractOutlinedTextMask`) untuk teks terang ber-outline gelap. */
+    fun runOutlinedTextMaskOnBox(targetBox: HarvestBox?) {
+        if (activeJob?.isActive == true) return
+        val bmp = baseBitmap
+        val box = targetBox ?: pendingRepairBox
+        if (box == null) {
+            showToast("Seret kotak di sekitar teks ber-outline terlebih dahulu.")
+            return
+        }
+        val roiRes = RepairMaskHelper.computeHarvestRoi(box, bmp.width, bmp.height, margin = 6)
+        val roi = (roiRes as? HarvestRoiResult.Valid)?.roi ?: run {
+            showToast("Area terlalu kecil atau melampaui batas 1,9 MP.")
+            return
+        }
+        val protectFrame = repairSettings.protectFrame
+        activeJob = scope.launch {
+            busyMessage = "Mendeteksi Teks Outline..."
+            try {
+                val roiCrop = withContext(Dispatchers.Default) { CanvasPaintOps.copyRoiBitmap(bmp, roi) }
+                val roiBuf = withContext(Dispatchers.Default) { RgbaBuffer.fromBitmap(roiCrop) }
+                roiCrop.recycle()
+                val roiDirect = withContext(Dispatchers.Default) { roiBuf.toDirectByteBuffer() }
+                val outMaskDirect = java.nio.ByteBuffer.allocateDirect(roi.w * roi.h * 4)
+
+                val res = engine.extractOutlinedTextMask(
+                    roiDirect = roiDirect,
+                    roiW = roi.w,
+                    roiH = roi.h,
+                    brightThresh = 185,
+                    darkThresh = 85,
+                    expandPx = 1,
+                    protectFrame = protectFrame,
+                    outMaskDirect = outMaskDirect
+                )
+                when (res) {
+                    is EngineResult.Failure -> if (res.code != NativeStatus.ERR_CANCELLED) showToast(res.message)
+                    is EngineResult.Success -> {
+                        val info = res.data
+                        if (info.selectedPixels <= 0) {
+                            showToast("Teks terang ber-outline gelap tidak terdeteksi di kotak tersebut.")
+                        } else {
+                            outMaskDirect.rewind()
+                            val bytes = ByteArray(outMaskDirect.remaining())
+                            outMaskDirect.get(bytes)
+                            withContext(Dispatchers.Default) {
+                                CanvasPaintOps.applyRoiMaskRgba(maskBitmap, roi, bytes, replaceExistingInRoi = true)
+                            }
+                            pendingRepairBox = HarvestBox(
+                                roi.x.toDouble(),
+                                roi.y.toDouble(),
+                                (roi.x + roi.w).toDouble(),
+                                (roi.y + roi.h).toDouble()
+                            )
+                            maskRevision++
+                            showToast("Teks Outline: ${info.selectedPixels} px ditandai. Atur -1/+1 atau tekan Terapkan.")
                         }
                     }
                 }
@@ -1538,6 +1681,93 @@ fun EditorScreen(
                 activeJob = null
             }
         }
+    }
+
+    // Impor model AI LaMa (.onnx) lokal via SAF
+    val lamaModelImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val fileName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+        activeJob?.cancel()
+        activeJob = scope.launch {
+            busyMessage = "Memvalidasi & mengimpor model .onnx..."
+            lamaDialogError = null
+            try {
+                val res = LamaModelManager.importLocalModel(context, uri, fileName)
+                res.onSuccess {
+                    lamaModelInfo = LamaModelManager.getModelInfo(context)
+                    showLamaModelDialog = false
+                    showToast("Model AI LaMa lokal siap digunakan (${LamaModelManager.formatSizeMb(lamaModelInfo.fileSizeBytes)}).")
+                }.onFailure { err ->
+                    val msg = err.message ?: "Gagal mengimpor model .onnx."
+                    lamaDialogError = msg
+                    showToast(msg)
+                }
+            } finally {
+                busyMessage = null
+                activeJob = null
+            }
+        }
+    }
+
+    fun startLamaModelDownload() {
+        if (isDownloadingLama) return
+        isDownloadingLama = true
+        lamaDownloadPercent = 0
+        lamaDownloadedBytes = 0L
+        lamaTotalBytes = LamaModelManager.DEFAULT_MODEL_SIZE_BYTES
+        lamaDialogError = null
+        lamaModelInfo = LamaModelManager.getModelInfo(context, isDownloading = true)
+        lamaDownloadJob = scope.launch {
+            try {
+                val res = LamaModelManager.downloadModel(
+                    context = context,
+                    onProgress = { pct, dl, total ->
+                        lamaDownloadPercent = pct
+                        lamaDownloadedBytes = dl
+                        lamaTotalBytes = total
+                    }
+                )
+                res.onSuccess {
+                    lamaModelInfo = LamaModelManager.getModelInfo(context)
+                    showLamaModelDialog = false
+                    showToast("Model AI LaMa siap digunakan secara offline (${LamaModelManager.formatSizeMb(lamaModelInfo.fileSizeBytes)}).")
+                }.onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) {
+                        showToast("Unduhan model AI LaMa dibatalkan.")
+                    } else {
+                        val msg = err.message ?: "Gagal mengunduh model AI LaMa."
+                        lamaDialogError = msg
+                        showToast(msg)
+                    }
+                }
+            } finally {
+                isDownloadingLama = false
+                lamaDownloadJob = null
+                lamaModelInfo = LamaModelManager.getModelInfo(context)
+            }
+        }
+    }
+
+    fun cancelLamaModelDownload() {
+        lamaDownloadJob?.cancel()
+        lamaDownloadJob = null
+        isDownloadingLama = false
+        lamaModelInfo = LamaModelManager.getModelInfo(context)
+    }
+
+    fun deleteLamaModel() {
+        LamaModelManager.deleteModel(context)
+        lamaModelInfo = LamaModelManager.getModelInfo(context)
+        if (repairSettings.engineMode == RepairEngineMode.AI_LAMA) {
+            repairSettings = repairSettings.copy(engineMode = RepairEngineMode.SMART_PLUS)
+        }
+        showToast("Model AI LaMa dihapus dari penyimpanan HP.")
     }
 
     // Buka proyek .inkora streaming (bebas OOM untuk proyek web dengan Base64 besar)
@@ -2242,12 +2472,28 @@ fun EditorScreen(
                                 hasPendingMask = pendingRepairBox != null,
                                 hasLastRepair = lastRepairSnapshot != null,
                                 autoInkPickMode = autoInkPickMode,
-                                onSettingsChange = { repairSettings = it },
+                                onSettingsChange = { next ->
+                                    val switchedToLama =
+                                        next.engineMode == RepairEngineMode.AI_LAMA &&
+                                            repairSettings.engineMode != RepairEngineMode.AI_LAMA
+                                    repairSettings = next
+                                    if (switchedToLama &&
+                                        LamaModelManager.evaluateModelStatus(
+                                            LamaModelManager.getModelFile(context),
+                                            isDownloadingLama
+                                        ) != LamaModelStatus.READY
+                                    ) {
+                                        lamaDialogFromRepair = true
+                                        lamaDialogError = null
+                                        showLamaModelDialog = true
+                                    }
+                                },
                                 onToggleAutoInkPick = {
                                     autoInkPickMode = !autoInkPickMode
                                     if (autoInkPickMode) showToast("Ketuk balon/panel untuk menandai tinta otomatis.")
                                 },
                                 onRunAdaptiveAutoInk = { runAdaptiveAutoInkOnBox(pendingRepairBox) },
+                                onRunOutlinedTextMask = { runOutlinedTextMaskOnBox(pendingRepairBox) },
                                 onOpenColorKeyColorPicker = { colorPickerTarget = ColorTarget.COLOR_KEY },
                                 onPickColorKeyEyedropper = { startEyedropper(ColorTarget.COLOR_KEY, fromProperties = false) },
                                 onRunColorKeyMask = ::runColorKeyMask,
@@ -2559,6 +2805,9 @@ fun EditorScreen(
                     if (repairSettings.adaptiveAutoInk) {
                         if (!repairSettings.combineStrokes) clearRepairMask()
                         runAdaptiveAutoInkOnBox(rectBox)
+                    } else if (repairSettings.outlinedTextMode) {
+                        if (!repairSettings.combineStrokes) clearRepairMask()
+                        runOutlinedTextMaskOnBox(rectBox)
                     } else if (repairSettings.colorKeyMode) {
                         if (!repairSettings.combineStrokes) clearRepairMask()
                         pendingRepairBox = pendingRepairBox?.merge(rectBox) ?: rectBox
@@ -2732,6 +2981,9 @@ fun EditorScreen(
             hasUnsavedChanges = hasUnsavedChanges,
             rustEngineVersion = rustEngineVersion,
             isCheckingUpdate = isCheckingUpdate,
+            lamaModelInfo = lamaModelInfo,
+            isDownloadingLama = isDownloadingLama,
+            lamaDownloadPercent = lamaDownloadPercent,
             onTitleChange = { projectTitle = it },
             onSaveProject = {
                 val safeName = ExportAndDecodeSafety.sanitizeFileBase(projectTitle) + ".inkora"
@@ -2761,6 +3013,18 @@ fun EditorScreen(
                     }
                 }
             },
+            onDownloadLamaModel = {
+                showProjectSheet = false
+                lamaDialogFromRepair = false
+                lamaDialogError = null
+                showLamaModelDialog = true
+                startLamaModelDownload()
+            },
+            onCancelLamaDownload = ::cancelLamaModelDownload,
+            onImportLamaModel = {
+                lamaModelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+            },
+            onDeleteLamaModel = ::deleteLamaModel,
             onCheckUpdate = {
                 if (!isCheckingUpdate) {
                     isCheckingUpdate = true
@@ -2789,6 +3053,28 @@ fun EditorScreen(
                 }
             },
             onDismiss = { showProjectSheet = false }
+        )
+    }
+
+    if (showLamaModelDialog) {
+        LamaModelDialog(
+            isDownloading = isDownloadingLama,
+            downloadPercent = lamaDownloadPercent,
+            downloadedBytes = lamaDownloadedBytes,
+            totalBytes = lamaTotalBytes,
+            errorMessage = lamaDialogError,
+            showUseSmartPlusAction = lamaDialogFromRepair,
+            onDownloadNow = ::startLamaModelDownload,
+            onCancelDownload = ::cancelLamaModelDownload,
+            onImportLocalOnnx = {
+                lamaModelImportLauncher.launch(arrayOf("application/octet-stream", "*/*"))
+            },
+            onUseSmartPlus = {
+                showLamaModelDialog = false
+                repairSettings = repairSettings.copy(engineMode = RepairEngineMode.SMART_PLUS)
+                showToast("Beralih ke mode Smart+ (tanpa model AI).")
+            },
+            onDismiss = { showLamaModelDialog = false }
         )
     }
 

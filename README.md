@@ -2,34 +2,34 @@
 
 Aplikasi Android native **Inkora** (editor pembersih balon & *typesetting* webtoon/komik) dengan arsitektur hybrid **Kotlin (Jetpack Compose Material 3) + Rust (`cargo-ndk` & JNI)**.
 
-- **Offline-first:** Seluruh fitur penyuntingan, pembersihan balon, *smart repair*, *typesetting*, *warp*, proyek `.inkora`, dan ekspor berjalan **100% lokal di perangkat tanpa internet**. Izin `INTERNET` hanya digunakan oleh fitur **Cek & Update Otomatis (In-App Updater)** dari GitHub Releases.
+- **Offline-first:** Seluruh fitur penyuntingan, pembersihan balon, *smart repair*, *typesetting*, *warp*, proyek `.inkora`, dan ekspor berjalan **100% lokal di perangkat tanpa internet**. Izin `INTERNET` hanya digunakan oleh fitur **Cek & Update Otomatis (In-App Updater)** serta unduhan opsional **model AI LaMa ONNX** (~88 MB, 100% offline setelah diunduh).
 - **Arsip Web V5:** Snapshot aplikasi web asli **Inkora V5** tersimpan utuh pada branch/tag `web-v5-ref` serta di folder referensi read-only `reference/Inkora-editor-main/` (tidak dimasukkan ke dalam APK).
 
 ---
 
-## Fitur Utama (Fase 1–4 + In-App Updater)
+## Fitur Utama (Fase 1–4 + Engine V2 + AI LaMa Offline)
 
-- **`Bersih` (Pembersih Balon Otomatis):** Deteksi balon berbasis Rust (`bubbles.rs` & `cleaner.rs`), dukungan balon kembar, panel `system` biru-sian (interpolasi harmonik/gradasi), latar gelap otomatis teks kontras, serta opsi *Bersihkan saat diisi*.
-- **`Pulihkan` (Smart Repair Manual):** Seleksi **Kuas** (*Gabungkan sapuan*) & **Kotak**, 5 filter target (`all`, `outline`, `outlineBlack`, `dark`, `light`), `seal` & `spread`, 4 metode inpainting (`auto`, `texture`, `line`, `gradient`), **Auto Ink**, serta **Tahan untuk lihat awal** (*hold-to-peek*).
-- **`Kuas` & `Pipet`:** Kuas cat solid, mode **Kloning (*Clone Stamp*)** dengan penanda crosshair sumber, dan **Pipet Warna Loupe 11×11 piksel** live `#HEX`.
-- **`Teks` & `Properti` (`Typeset` + `Warp`):**
+- **`Bersih` (Pembersih Balon Otomatis):** Deteksi balon berbasis Rust (`bubbles.rs` & `cleaner.rs`), dukungan balon kembar, panel `system` biru-sian (interpolasi harmonik/gradasi), serta opsi *Hapus teks lama*.
+- **`Pulihkan` (Engine V2 & AI LaMa Offline):**
+  - 4 mode mesin: **Standar**, **Panel Gradasi 2D** (Gauss-Seidel/SOR + **Jaga Bingkai**), **Smart+** (multi-skala, *Radius Cari* 24–96 px, *Tarik Arah* speedlines), dan **AI LaMa (ONNX Runtime)** 100% offline setelah unduh/impor `.onnx` dengan crop ROI `512×512` & komposit *mask-only*.
+  - Detektor masker: **Auto Ink**, **Auto Ink Lokal**, **Teks Outline** (teks putih/terang ber-outline gelap pada panel sistem), **Kunci Warna** (OKLab), morfologi cepat **`-1px` / `+1px` / `+2px`**, **`+ Panel Sistem`** (layer vektor kaca transparan `Bevel 45°`/glow/scanline), serta **Tahan untuk lihat awal** (*hold-to-peek*).
+- **`Kuas` & `Pipet`:** Kuas cat solid, mode **Kloning (*Clone Stamp* V2)** dengan **Ghost Preview**, **Feather**, **`Aligned | Fixed`**, **Flip H/V & Putar 90°**, dan **Pipet Warna Loupe 11×11 piksel** live `#HEX`.
+- **`Teks` & `Properti` (`Dasar | Efek | Bentuk`):**
   - Algoritma *typesetting* DP 8 pola baris (*Otomatis, Oval, Kotak, Berlian, Piramida, Terbalik, Jam pasir, Manual*) dengan pemenggalan kata Indonesia/Inggris.
-  - 7 font lokal bawaan (`assets/fonts/`) + impor font `.ttf`/`.otf` pengguna.
-  - Gradasi isi & garis luar (*stroke*), bayangan, **8 efek lengkung**, dan **perspektif 4 sudut (`quad`)** dengan sampling bilinear *premultiplied RGBA8* di Rust (`effects.rs`).
+  - 7 font lokal Inkora + 11 font Ainz (dengan nama sebutan) + impor font `.ttf`/`.otf` pengguna.
+  - Efek lanjutan: **Dual Stroke**, **Outer Glow**, **3D Extrude / Long Shadow**, **Gradasi 2–3 Warna**, **Blend Mode** (`Normal`, `Screen`, `Add`, `Multiply`, `Overlay` kompatibel API 26+), **Skala H/V & Skew X**, **8 efek lengkung**, dan **perspektif 4 sudut (`quad`)** *premultiplied RGBA8* di Rust (`effects.rs`).
 - **`Multi`, `Naskah`, & `Gaya balon`:**
   - Antrean multi-balon (**Ketuk**, **Area**, **Pindai** `ltr`/`rtl`), pembersihan massal dalam 1 panggilan JNI paralel (`batch.rs` dengan thread pool `rayon` terbatas 2–4 thread + `CancelToken`), dan *Rapikan balon satu halaman*.
-  - Impor naskah `.txt`, `.tsv` (kolom terakhir), dan `.srt` (strip nomor urut & timestamp).
-  - Koleksi hingga 60 preset **Gaya balon** (`inkoraStyles: 1`) per jenis balon dengan *Gaya Utama* & ekspor/impor `Inkora-Gaya.json`.
-- **Multi-Halaman, Undo/Redo, & Pratinjau:**
+  - Impor naskah `.txt`, `.tsv`, dan `.srt` dengan parser penanda (`-`, `[`, `<`, `**`, `//`) + **Auto Isi**.
+  - Koleksi hingga 60 preset **Gaya balon** (`inkoraStyles: 1`, termasuk 14 preset bawaan Ainz) dengan *Gaya Utama* & ekspor/impor `Inkora-Gaya.json`.
+- **Multi-Halaman, Undo/Redo, Navigasi 1 Tangan, & Pratinjau:**
   - Impor banyak gambar sekaligus (`PickMultipleVisualMedia`), halaman latihan prosedural **Latihan Multi V5**, offload bitmap halaman non-aktif ke PNG lossless di `cacheDir`.
-  - Undo/Redo per halaman hingga 40 langkah (*coalescing* 700 ms) berbasis patch ROI PNG lossless di `cacheDir`.
+  - Scroll/pan 1 tangan, scrollbar vertikal interaktif, toggle `Geser` sementara, dan Undo/Redo hingga 40 langkah (*coalescing* 700 ms) berbasis patch ROI PNG lossless.
   - Mode **Pratinjau Layar Penuh** bebas toolbar dengan pinch-zoom & pan.
-- **Ekspor 5 Mode & Proyek `.inkora`:**
-  - Ekspor resolusi penuh: `PNG`, `JPEG`, `WebP`, `PNG Teks Transparan`, dan `PNG Latar Tanpa Teks` ke Galeri (`MediaStore` API 29+ / `CreateDocument` API 26–28) atau **Bagikan** lewat Sharesheet (`FileProvider`), baik halaman aktif maupun semua halaman.
+- **Ekspor 5 Mode, Proyek `.inkora`, & In-App Updater:**
+  - Ekspor resolusi penuh: `PNG`, `JPEG`, `WebP`, `PNG Teks Transparan`, dan `PNG Latar Tanpa Teks` ke Galeri (`MediaStore` API 29+ / `CreateDocument` API 26–28) atau **Bagikan** lewat Sharesheet (`FileProvider`).
   - Simpan/Buka berkas proyek `.inkora` secara **streaming** (`JsonReader`/`JsonWriter` + decode Base64 ke file sementara) agar aman dari OOM dan kompatibel dengan font proyek web.
-- **Cek & Update Otomatis (In-App Updater):**
-  - Pengecekan otomatis senyap saat aplikasi dibuka + tombol manual **"Cek Update"** di menu **Proyek**.
-  - Unduh APK langsung dari GitHub Releases (`latest-build`) dengan progress bar, tombol Batal, **verifikasi checksum SHA-256**, dan pemasangan lewat `FileProvider`.
+  - **Cek & Update Otomatis** dari GitHub Releases (`latest-build`) dengan verifikasi SHA-256 + pengelolaan **Model AI Offline (LaMa)** (Unduh, Impor `.onnx`, Hapus) di menu **Proyek**.
 
 ---
 
@@ -38,7 +38,7 @@ Aplikasi Android native **Inkora** (editor pembersih balon & *typesetting* webto
 ```text
 .
 ├── reference/Inkora-editor-main/   # Arsip kode web asli Inkora V5 (read-only, tag web-v5-ref, di luar APK)
-├── notices/                        # Lisensi SIL OFL 7 font lokal & Lucide ISC
+├── notices/                        # Lisensi SIL OFL font lokal, Lucide ISC, LaMa (Apache-2.0), & ONNX Runtime (MIT)
 ├── rust_core/                      # Crate inti Rust: crate-type = ["cdylib", "rlib"]
 │   ├── .cargo/config.toml          # Linker flag 16 KB page alignment (-Wl,-z,max-page-size=16384)
 │   ├── Cargo.toml
@@ -49,22 +49,25 @@ Aplikasi Android native **Inkora** (editor pembersih balon & *typesetting* webto
 │       ├── effects.rs              # Warp 8 lengkung & perspektif 4 titik (Premultiplied RGBA8)
 │       ├── colors.rs               # Matematika warna, HSV, & luminansi
 │       ├── repair.rs               # Smart Repair (harmonic, textureFill, bridge, outlineMask, autoInk)
+│       ├── panel_v2.rs             # Engine V2: panel gradasi 2D, Jaga Bingkai, Teks Outline, Color-Key OKLab, Smart+
 │       └── batch.rs                # Pipeline batch paralel rayon (2–4 thread) & urutan baca ltr/rtl
 ├── app/                            # Aplikasi Android (id.impura.inkora, arm64-v8a, minSdk 26, targetSdk 35)
-│   ├── build.gradle.kts            # Auto-versioning (INKORA_VERSION_CODE/NAME) & signing Secrets
+│   ├── build.gradle.kts            # Auto-versioning, signing Secrets, & onnxruntime-android 1.20.0 (16 KB aligned)
 │   └── src/main/
 │       ├── AndroidManifest.xml     # Izin minimal (INTERNET, REQUEST_INSTALL_PACKAGES) & FileProvider
-│       ├── assets/fonts/           # 7 font .ttf lokal Inkora
+│       ├── assets/fonts/           # 7 font lokal Inkora + 11 font Ainz
+│       ├── assets/presets/         # Paket 14 preset gaya Ainz (ainz-styles.json)
 │       ├── jniLibs/                # Output libinkora_core.so dari cargo-ndk (di-gitignore)
 │       └── java/id/impura/inkora/
+│           ├── ai/                 # LamaModelManager (unduh/SHA-256/impor .onnx) & LamaInpaintEngine (ONNX 512x512)
 │           ├── nativebridge/       # Wrapper JNI, NativeJsonParser, & kode status Bahasa Indonesia
 │           ├── engine/             # ImageEngine + RustImageEngine di Dispatchers.Default
 │           ├── editor/             # TypesetEngine, UndoManager, RepairMaskHelper, MultiRegionManager,
 │           │                       # ScriptParser, BubbleStyleStore, PageManager, ExportManager,
 │           │                       # ProjectStorage, DemoPages, & AppUpdater
 │           └── ui/                 # Jetpack Compose Material 3: EditorScreen, EditorCanvas,
-│                                   # TextRenderer, ToolPanels, MultiAndStyleSheets,
-│                                   # ExportAndProjectSheets, ColorPickerSheet, UpdateDialog, & tema
+│                                   # TextRenderer, PanelRenderer, ToolPanels, MultiAndStyleSheets,
+│                                   # ExportAndProjectSheets, ColorPickerSheet, LamaModelDialog, UpdateDialog, & tema
 └── .github/workflows/
     └── build-apk.yml               # CI/CD: cargo test -> cargo-ndk (16 KB check) -> JUnit -> APK + version.json -> GitHub Releases
 ```

@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SaveAlt
@@ -30,6 +33,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -48,8 +52,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import id.impura.inkora.BuildConfig
+import id.impura.inkora.ai.LamaModelInfo
+import id.impura.inkora.ai.LamaModelManager
+import id.impura.inkora.ai.LamaModelStatus
 import id.impura.inkora.editor.ExportMode
 import id.impura.inkora.ui.theme.InkoraBorder
+import id.impura.inkora.ui.theme.InkoraDanger
 import id.impura.inkora.ui.theme.InkoraMuted
 import id.impura.inkora.ui.theme.InkoraShade
 import kotlin.math.roundToInt
@@ -172,14 +180,23 @@ fun ProjectSheet(
     hasUnsavedChanges: Boolean,
     rustEngineVersion: String,
     isCheckingUpdate: Boolean,
+    lamaModelInfo: LamaModelInfo? = null,
+    isDownloadingLama: Boolean = false,
+    lamaDownloadPercent: Int = 0,
     onTitleChange: (String) -> Unit,
     onSaveProject: () -> Unit,
     onOpenProject: () -> Unit,
     onImportMultipleImages: () -> Unit,
     onNewPracticeProject: () -> Unit,
+    onDownloadLamaModel: () -> Unit = {},
+    onCancelLamaDownload: () -> Unit = {},
+    onImportLamaModel: () -> Unit = {},
+    onDeleteLamaModel: () -> Unit = {},
     onCheckUpdate: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var confirmDeleteLama by remember { mutableStateOf(false) }
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
@@ -257,6 +274,79 @@ fun ProjectSheet(
                 Text("Muat Ulang Halaman Latihan Multi V5")
             }
 
+            if (lamaModelInfo != null) {
+                HorizontalDivider(color = InkoraBorder)
+                Surface(color = InkoraShade, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("Model AI Offline (LaMa)", style = MaterialTheme.typography.labelLarge)
+                        }
+                        val statusText = when {
+                            isDownloadingLama -> "Mengunduh model... $lamaDownloadPercent%"
+                            lamaModelInfo.status == LamaModelStatus.READY ->
+                                "Siap • ${LamaModelManager.formatSizeMb(lamaModelInfo.fileSizeBytes)} (${lamaModelInfo.modelName})"
+                            else ->
+                                "Belum diunduh (~${LamaModelManager.formatSizeMb(LamaModelManager.DEFAULT_MODEL_SIZE_BYTES)}, 100% offline setelah unduh)"
+                        }
+                        Text(statusText, style = MaterialTheme.typography.bodySmall, color = InkoraMuted)
+                        if (isDownloadingLama) {
+                            LinearProgressIndicator(
+                                progress = { (lamaDownloadPercent.coerceIn(0, 100)) / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedButton(
+                                onClick = onCancelLamaDownload,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Batal Unduh Model")
+                            }
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (lamaModelInfo.status != LamaModelStatus.READY) {
+                                    Button(
+                                        onClick = onDownloadLamaModel,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Unduh Model")
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onImportLamaModel,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Impor .onnx")
+                                }
+                                if (lamaModelInfo.status == LamaModelStatus.READY) {
+                                    OutlinedButton(
+                                        onClick = { confirmDeleteLama = true }
+                                    ) {
+                                        Icon(
+                                            Icons.Default.DeleteOutline,
+                                            contentDescription = "Hapus Model",
+                                            tint = InkoraDanger,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Hapus", color = InkoraDanger)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             HorizontalDivider(color = InkoraBorder)
 
             Surface(color = InkoraShade, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
@@ -301,6 +391,27 @@ fun ProjectSheet(
             }
             Spacer(Modifier.height(12.dp))
         }
+    }
+
+    if (confirmDeleteLama) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteLama = false },
+            title = { Text("Hapus Model AI LaMa?") },
+            text = { Text("Berkas model offline (~${LamaModelManager.formatSizeMb(lamaModelInfo?.fileSizeBytes ?: 0L)}) akan dihapus dari penyimpanan HP. Anda dapat mengunduh atau mengimpornya lagi kapan saja.") },
+            confirmButton = {
+                Button(onClick = {
+                    confirmDeleteLama = false
+                    onDeleteLamaModel()
+                }) {
+                    Text("Hapus Model")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteLama = false }) {
+                    Text("Batal")
+                }
+            }
+        )
     }
 }
 

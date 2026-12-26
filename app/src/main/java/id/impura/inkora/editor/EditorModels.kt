@@ -68,7 +68,8 @@ enum class RepairSelectionShape(val labelId: String) {
 enum class RepairEngineMode(val labelId: String) {
     STANDARD("Standar"),
     GRADIENT_PANEL("Panel Gradasi"),
-    SMART_PLUS("Smart+")
+    SMART_PLUS("Smart+"),
+    AI_LAMA("AI LaMa")
 }
 
 data class RepairDirectionLine(
@@ -97,6 +98,7 @@ data class RepairSettings(
     val engineMode: RepairEngineMode = RepairEngineMode.STANDARD,
     val protectFrame: Boolean = true,
     val adaptiveAutoInk: Boolean = false,
+    val outlinedTextMode: Boolean = false,
     val shape: RepairSelectionShape = RepairSelectionShape.BRUSH,
     val brushSize: Int = 36,
     val combineStrokes: Boolean = true,

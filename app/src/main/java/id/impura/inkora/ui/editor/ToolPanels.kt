@@ -222,6 +222,7 @@ fun RepairQuickBar(
     onSettingsChange: (RepairSettings) -> Unit,
     onToggleAutoInkPick: () -> Unit,
     onRunAdaptiveAutoInk: () -> Unit,
+    onRunOutlinedTextMask: () -> Unit,
     onOpenColorKeyColorPicker: () -> Unit,
     onPickColorKeyEyedropper: () -> Unit,
     onRunColorKeyMask: () -> Unit,
@@ -240,7 +241,7 @@ fun RepairQuickBar(
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Baris 1: Mode Mesin V2 + Alat Seleksi + Jaga Bingkai + Auto Ink / Kunci Warna
+        // Baris 1: Mode Mesin V2 (+ AI LaMa) + Alat Seleksi + Jaga Bingkai + Detektor Masker
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -252,7 +253,8 @@ fun RepairQuickBar(
                 options = listOf(
                     SegmentedOption(RepairEngineMode.STANDARD, "Standar"),
                     SegmentedOption(RepairEngineMode.GRADIENT_PANEL, "Panel Gradasi"),
-                    SegmentedOption(RepairEngineMode.SMART_PLUS, "Smart+")
+                    SegmentedOption(RepairEngineMode.SMART_PLUS, "Smart+"),
+                    SegmentedOption(RepairEngineMode.AI_LAMA, "AI LaMa")
                 ),
                 selected = settings.engineMode,
                 onSelect = { nextMode ->
@@ -303,12 +305,34 @@ fun RepairQuickBar(
                     onSettingsChange(
                         settings.copy(
                             adaptiveAutoInk = next,
+                            outlinedTextMode = if (next) false else settings.outlinedTextMode,
+                            colorKeyMode = if (next) false else settings.colorKeyMode,
                             shape = if (next) RepairSelectionShape.RECT else settings.shape,
                             directionPickMode = false
                         )
                     )
                     if (next && hasPendingMask) {
                         onRunAdaptiveAutoInk()
+                    }
+                }
+            )
+            InkoraToggleChip(
+                label = "Teks Outline",
+                checked = settings.outlinedTextMode,
+                icon = Icons.Default.AutoFixNormal,
+                onClick = {
+                    val next = !settings.outlinedTextMode
+                    onSettingsChange(
+                        settings.copy(
+                            outlinedTextMode = next,
+                            adaptiveAutoInk = if (next) false else settings.adaptiveAutoInk,
+                            colorKeyMode = if (next) false else settings.colorKeyMode,
+                            shape = if (next) RepairSelectionShape.RECT else settings.shape,
+                            directionPickMode = false
+                        )
+                    )
+                    if (next && hasPendingMask) {
+                        onRunOutlinedTextMask()
                     }
                 }
             )
@@ -321,6 +345,8 @@ fun RepairQuickBar(
                     onSettingsChange(
                         settings.copy(
                             colorKeyMode = next,
+                            adaptiveAutoInk = if (next) false else settings.adaptiveAutoInk,
+                            outlinedTextMode = if (next) false else settings.outlinedTextMode,
                             shape = if (next) RepairSelectionShape.RECT else settings.shape,
                             directionPickMode = false
                         )
