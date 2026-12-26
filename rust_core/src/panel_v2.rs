@@ -1190,6 +1190,254 @@ pub fn extract_color_key_mask(
 }
 
 // ---------------------------------------------------------------------------------------------
+// 5b. Detektor `Teks Outline` (Huruf Terang Ber-Outline Gelap pada Panel Sistem / Judul Skill)
+// ---------------------------------------------------------------------------------------------
+
+/// Mendeteksi teks terang/putih yang dikelilingi *outline* gelap di dalam ROI (mis. teks pada
+/// panel sistem transparan atau judul skill di atas ilustrasi).
+///
+/// - Mencari piksel inti terang (`luma >= bright_thresh`, saturasi rendah/sedang) yang berada
+///   dalam jarak `1..6 px` dari piksel outline gelap (`luma <= dark_thresh`).
+/// - Menggabungkan piksel outline gelap yang menempel (`1..5 px`) dengan komponen inti terang,
+///   serta piksel transisi AA tipis di antaranya.
+/// - Mengecualikan segmen garis lurus bingkai panel (`detect_frame_pixels`) bila `protect_frame`.
+/// - Membersihkan *noise* komponen kecil (< 8 px) dan menerapkan ekspansi tipis `expand_px` (0..=3).
+#[allow(clippy::too_many_arguments)]
+pub fn extract_outlined_text_mask(
+    roi_rgba: &[u8],
+    selection_mask_rgba: Option<&[u8]>,
+    roi_w: u32,
+    roi_h: u32,
+    bright_thresh: u8,
+    dark_thresh: u8,
+    expand_px: u8,
+    protect_frame: bool,
+    out_mask_rgba: &mut [u8],
+    cancel: Option<&AtomicBool>,
+) -> Result<usize, EngineError> {
+    check_cancel(cancel)?;
+    let n = validate_rgba_buffer(roi_rgba.len(), roi_w, roi_h, Some(MAX_REPAIR_ROI_PIXELS))?;
+    if out_mask_rgba.len() != roi_rgba.len() {
+        return Err(EngineError::BufferLengthMismatch);
+    }
+    if let Some(sel) = selection_mask_rgba {
+        if sel.len() != roi_rgba.len() {
+            return Err(EngineError::BufferLengthMismatch);
+        }
+    }
+
+    let w = roi_w as usize;
+    let h = roi_h as usize;
+    let b_thresh = bright_thresh.max(120) as f32;
+    let d_thresh = dark_thresh.min(160) as f32;
+
+    let mut scope = vec![1u8; n];
+    let mut scope_count = n;
+    if let Some(sel) = selection_mask_rgba {
+        let any = (0..n).any(|i| sel[i * 4 + 3] > 60);
+        if any {
+            scope_count = 0;
+            for i in 0..n {
+                if sel[i * 4 + 3] > 60 {
+                    scope[i] = 1;
+                    scope_count += 1;
+                } else {
+                    scope[i] = 0;
+                }
+            }
+        }
+    }
+
+    let frame = if protect_frame {
+        detect_frame_pixels(roi_rgba, Some(&scope), w, h)
+    } else {
+        vec![0u8; n]
+    };
+
+    let mut is_bright = vec![0u8; n];
+    let mut is_dark = vec![0u8; n];
+    for y in 0..h {
+        if (y & 31) == 0 {
+            check_cancel(cancel)?;
+        }
+        for x in 0..w {
+            let p = y * w + x;
+            if scope[p] == 0 || frame[p] != 0 {
+                continue;
+            }
+            let k = p * 4;
+            let r = roi_rgba[k];
+            let g = roi_rgba[k + 1];
+            let b = roi_rgba[k + 2];
+            let luma = 0.299 * (r as f32) + 0.587 * (g as f32) + 0.114 * (b as f32);
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            let chroma = max_c - min_c;
+            let sat = if max_c > 0 {
+                (chroma as f32) / (max_c as f32)
+            } else {
+                0.0
+            };
+
+            // Inti huruf putih/terang bersaturasi rendah/sedang (menghindari sinar warna pekat).
+            if luma >= b_thresh && (sat <= 0.42 || chroma <= 78) {
+                is_bright[p] = 1;
+            } else if luma <= d_thresh {
+                is_dark[p] = 1;
+            }
+        }
+    }
+
+    // 1. Cari inti terang yang dekat (1..6 px) dengan piksel outline gelap.
+    check_cancel(cancel)?;
+    let near_dark = dilate_mask(&is_dark, roi_w, roi_h, 6)?;
+
+    // Validasi per komponen terang agar bagian tengah stroke huruf tebal tetap terangkat,
+    // sambil menolak blok putih raksasa (> 35% area scope).
+    let max_bright_comp = ((scope_count as f32) * 0.35).max(400.0) as usize;
+    let mut valid_bright = vec![0u8; n];
+    let mut visited = vec![0u8; n];
+    let mut queue = Vec::with_capacity(256);
+    let mut comp = Vec::with_capacity(256);
+
+    for start in 0..n {
+        if is_bright[start] == 0 || visited[start] != 0 {
+            continue;
+        }
+        queue.clear();
+        comp.clear();
+        visited[start] = 1;
+        queue.push(start);
+        let mut near_hits = 0usize;
+        let mut head = 0usize;
+        while head < queue.len() {
+            let p = queue[head];
+            head += 1;
+            comp.push(p);
+            if near_dark[p] != 0 {
+                near_hits += 1;
+            }
+            let x = p % w;
+            let y = p / w;
+            for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let q = yy * w + xx;
+                    if is_bright[q] != 0 && visited[q] == 0 {
+                        visited[q] = 1;
+                        queue.push(q);
+                    }
+                }
+            }
+        }
+        if near_hits > 0 && comp.len() <= max_bright_comp {
+            for &p in &comp {
+                valid_bright[p] = 1;
+            }
+        }
+    }
+
+    // 2. Gabungkan piksel outline gelap yang menempel langsung (1..5 px) dengan inti terang.
+    check_cancel(cancel)?;
+    let near_bright = dilate_mask(&valid_bright, roi_w, roi_h, 5)?;
+    let mut attached_dark = vec![0u8; n];
+    for p in 0..n {
+        if is_dark[p] != 0 && near_bright[p] != 0 {
+            attached_dark[p] = 1;
+        }
+    }
+
+    // Gabungkan inti terang + outline gelap + piksel transisi AA 1 px di antara keduanya.
+    let mut combined = vec![0u8; n];
+    for p in 0..n {
+        if valid_bright[p] != 0 || attached_dark[p] != 0 {
+            combined[p] = 1;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let p = y * w + x;
+            if combined[p] != 0 || scope[p] == 0 || frame[p] != 0 {
+                continue;
+            }
+            let mut has_b = false;
+            let mut has_d = false;
+            for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let q = yy * w + xx;
+                    if valid_bright[q] != 0 {
+                        has_b = true;
+                    }
+                    if attached_dark[q] != 0 {
+                        has_d = true;
+                    }
+                }
+            }
+            if has_b && has_d {
+                combined[p] = 1;
+            }
+        }
+    }
+
+    // 3. Bersihkan noise komponen kecil (< 8 px).
+    check_cancel(cancel)?;
+    visited.fill(0);
+    let mut cleaned = vec![0u8; n];
+    for start in 0..n {
+        if combined[start] == 0 || visited[start] != 0 {
+            continue;
+        }
+        queue.clear();
+        comp.clear();
+        visited[start] = 1;
+        queue.push(start);
+        let mut head = 0usize;
+        while head < queue.len() {
+            let p = queue[head];
+            head += 1;
+            comp.push(p);
+            let x = p % w;
+            let y = p / w;
+            for yy in y.saturating_sub(1)..=(y + 1).min(h - 1) {
+                for xx in x.saturating_sub(1)..=(x + 1).min(w - 1) {
+                    let q = yy * w + xx;
+                    if combined[q] != 0 && visited[q] == 0 {
+                        visited[q] = 1;
+                        queue.push(q);
+                    }
+                }
+            }
+        }
+        if comp.len() >= 8 {
+            for &p in &comp {
+                cleaned[p] = 1;
+            }
+        }
+    }
+
+    // 4. Ekspansi tipis opsional (`expand_px` default 1) untuk mengangkat anti-aliasing.
+    let exp = expand_px.min(3);
+    let final_mask = if exp > 0 {
+        dilate_mask(&cleaned, roi_w, roi_h, exp as u32)?
+    } else {
+        cleaned.clone()
+    };
+
+    out_mask_rgba.fill(0);
+    let mut selected = 0usize;
+    for p in 0..n {
+        if final_mask[p] != 0 && scope[p] != 0 && frame[p] == 0 {
+            let k = p * 4;
+            out_mask_rgba[k] = MASK_MARK_RGBA[0];
+            out_mask_rgba[k + 1] = MASK_MARK_RGBA[1];
+            out_mask_rgba[k + 2] = MASK_MARK_RGBA[2];
+            out_mask_rgba[k + 3] = if cleaned[p] != 0 { 255 } else { 205 };
+            selected += 1;
+        }
+    }
+    Ok(selected)
+}
+
+// ---------------------------------------------------------------------------------------------
 // 6. Multi-Scale + Local Search Radius + Directional Inpaint (`smart_repair_advanced`)
 // ---------------------------------------------------------------------------------------------
 
@@ -2086,5 +2334,125 @@ mod tests {
         );
         assert_eq!(err, Err(EngineError::Cancelled));
         assert_eq!(attempt, before);
+    }
+
+    #[test]
+    fn test_extract_outlined_text_mask_preserves_border_and_red_beam() {
+        let w = 140usize;
+        let h = 100usize;
+        let mut rgba = vec![0u8; w * h * 4];
+
+        // 1. Latar kaca biru transparan bergradasi
+        for y in 0..h {
+            for x in 0..w {
+                let k = (y * w + x) * 4;
+                rgba[k] = (28 + x / 6) as u8;
+                rgba[k + 1] = (72 + y / 3) as u8;
+                rgba[k + 2] = (155 + y / 4).min(240) as u8;
+                rgba[k + 3] = 255;
+            }
+        }
+
+        // 2. Sinar merah diagonal pekat (harus tetap bersih di luar huruf)
+        for y in 6..h - 6 {
+            let cx = 12 + (y * 3) / 4;
+            for dx in -2isize..=2 {
+                let x = (cx as isize + dx).clamp(0, (w - 1) as isize) as usize;
+                let k = (y * w + x) * 4;
+                rgba[k] = 245;
+                rgba[k + 1] = 40;
+                rgba[k + 2] = 50;
+            }
+        }
+
+        // 3. Bingkai/border panel hitam tipis 2 px di sekeliling panel (y=4..5, y=94..95, x=4..5, x=134..135)
+        for x in 4..w - 4 {
+            for &y in &[4usize, 5, h - 6, h - 5] {
+                let k = (y * w + x) * 4;
+                rgba[k] = 12;
+                rgba[k + 1] = 14;
+                rgba[k + 2] = 20;
+            }
+        }
+        for y in 4..h - 4 {
+            for &x in &[4usize, 5, w - 6, w - 5] {
+                let k = (y * w + x) * 4;
+                rgba[k] = 12;
+                rgba[k + 1] = 14;
+                rgba[k + 2] = 20;
+            }
+        }
+
+        // 4. Gambar huruf putih 'T' ber-outline hitam tebal di sisi kanan (x=72..112, y=28..72)
+        let mut text_white = vec![false; w * h];
+        for y in 32..39 {
+            for x in 76..108 {
+                text_white[y * w + x] = true;
+            }
+        }
+        for y in 39..68 {
+            for x in 89..95 {
+                text_white[y * w + x] = true;
+            }
+        }
+        // Outline hitam 2 px mengelilingi huruf putih
+        for y in 28..72 {
+            for x in 72..112 {
+                if text_white[y * w + x] {
+                    continue;
+                }
+                let mut adj = false;
+                for yy in y.saturating_sub(2)..=(y + 2).min(h - 1) {
+                    for xx in x.saturating_sub(2)..=(x + 2).min(w - 1) {
+                        if text_white[yy * w + xx] {
+                            adj = true;
+                        }
+                    }
+                }
+                if adj {
+                    let k = (y * w + x) * 4;
+                    rgba[k] = 15;
+                    rgba[k + 1] = 16;
+                    rgba[k + 2] = 22;
+                }
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                if text_white[y * w + x] {
+                    let k = (y * w + x) * 4;
+                    rgba[k] = 250;
+                    rgba[k + 1] = 250;
+                    rgba[k + 2] = 252;
+                }
+            }
+        }
+
+        let mut out_mask = vec![0u8; w * h * 4];
+        let count = extract_outlined_text_mask(
+            &rgba,
+            None,
+            w as u32,
+            h as u32,
+            185,
+            85,
+            1,
+            true,
+            &mut out_mask,
+            None,
+        )
+        .expect("extract_outlined_text_mask succeeds");
+        assert!(count > 300, "huruf + outline harus ter-masker, got {count}");
+
+        // Pastikan inti huruf putih & outline hitamnya ter-masker
+        assert!(out_mask[(35 * w + 92) * 4 + 3] > 60, "inti huruf putih harus terpilih");
+        assert!(out_mask[(30 * w + 92) * 4 + 3] > 60, "outline hitam di atas huruf harus terpilih");
+
+        // Pastikan garis border hitam panel tetap aman (tidak ter-masker)
+        assert_eq!(out_mask[(4 * w + 70) * 4 + 3], 0, "border panel atas harus terlindungi");
+        assert_eq!(out_mask[(50 * w + 4) * 4 + 3], 0, "border panel kiri harus terlindungi");
+
+        // Pastikan sinar merah diagonal di luar huruf tetap bersih
+        assert_eq!(out_mask[(30 * w + 34) * 4 + 3], 0, "sinar merah diagonal tidak boleh terpilih");
     }
 }

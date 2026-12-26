@@ -1315,6 +1315,67 @@ pub extern "system" fn Java_id_impura_inkora_nativebridge_InkoraNativeBridge_nat
     })
 }
 
+/// JNI: Detektor `Teks Outline` (`panel_v2::extract_outlined_text_mask`).
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_id_impura_inkora_nativebridge_InkoraNativeBridge_nativeExtractOutlinedTextMask<
+    'local,
+>(
+    env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    roi_buf: JByteBuffer<'local>,
+    sel_mask_buf: JByteBuffer<'local>,
+    roi_w: jint,
+    roi_h: jint,
+    bright_thresh: jint,
+    dark_thresh: jint,
+    expand_px: jint,
+    protect_frame: jboolean,
+    out_mask_buf: JByteBuffer<'local>,
+    cancel_token: jlong,
+) -> jstring {
+    run_jni_guarded(std::ptr::null_mut(), || {
+        let json = (|| -> Result<String, jint> {
+            let (w, h, expected) = expected_rgba_bytes(roi_w, roi_h)?;
+            if !(0..=255).contains(&bright_thresh)
+                || !(0..=255).contains(&dark_thresh)
+                || !(0..=3).contains(&expand_px)
+            {
+                return Err(ERR_INVALID_PARAMETER);
+            }
+            let roi = unsafe { direct_buffer_slice(&env, &roi_buf, expected)? };
+            let sel_opt = if sel_mask_buf.is_null() {
+                None
+            } else {
+                Some(unsafe { direct_buffer_slice(&env, &sel_mask_buf, expected)? })
+            };
+            let out_mask = unsafe { direct_buffer_slice_mut(&env, &out_mask_buf, expected)? };
+            let cancel_arc = if cancel_token > 0 {
+                batch::lookup_cancel_token(cancel_token as u64)
+            } else {
+                None
+            };
+            let selected = panel_v2::extract_outlined_text_mask(
+                roi,
+                sel_opt,
+                w,
+                h,
+                bright_thresh as u8,
+                dark_thresh as u8,
+                expand_px as u8,
+                protect_frame == JNI_TRUE,
+                out_mask,
+                cancel_arc.as_deref(),
+            )
+            .map_err(EngineError::to_status_code)?;
+            Ok(format!("{{\"status\":0,\"selectedPixels\":{selected}}}"))
+        })()
+        .unwrap_or_else(status_json);
+
+        to_jstring(&env, &json)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

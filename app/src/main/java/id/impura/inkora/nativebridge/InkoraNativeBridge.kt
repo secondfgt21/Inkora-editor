@@ -254,6 +254,20 @@ object InkoraNativeBridge {
         deltaPx: Int
     ): String?
 
+    @JvmStatic
+    external fun nativeExtractOutlinedTextMask(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer?,
+        roiW: Int,
+        roiH: Int,
+        brightThresh: Int,
+        darkThresh: Int,
+        expandPx: Int,
+        protectFrame: Boolean,
+        outMaskDirect: ByteBuffer,
+        cancelToken: Long
+    ): String?
+
     // -----------------------------------------------------------------------------------------
     // Wrapper Kotlin aman
     // -----------------------------------------------------------------------------------------
@@ -627,6 +641,40 @@ object InkoraNativeBridge {
         return callJson(
             invoke = { nativeMorphMaskRgba(maskDirect, roiW, roiH, deltaPx) },
             parser = NativeJsonParser::parseMaskMorph
+        )
+    }
+
+    fun safeExtractOutlinedTextMask(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer?,
+        roiW: Int,
+        roiH: Int,
+        brightThresh: Int = 185,
+        darkThresh: Int = 85,
+        expandPx: Int = 1,
+        protectFrame: Boolean = true,
+        outMaskDirect: ByteBuffer,
+        cancelToken: Long = 0L
+    ): EngineResult<MaskSelectionResult> {
+        if (!isLibraryLoaded) return libraryNotLoadedFailure()
+        if (!roiDirect.isDirect || !outMaskDirect.isDirect) return nonDirectBufferFailure()
+        if (selectionMaskDirect != null && !selectionMaskDirect.isDirect) return nonDirectBufferFailure()
+        return callJson(
+            invoke = {
+                nativeExtractOutlinedTextMask(
+                    roiDirect,
+                    selectionMaskDirect,
+                    roiW,
+                    roiH,
+                    brightThresh,
+                    darkThresh,
+                    expandPx,
+                    protectFrame,
+                    outMaskDirect,
+                    cancelToken
+                )
+            },
+            parser = NativeJsonParser::parseMaskSelection
         )
     }
 

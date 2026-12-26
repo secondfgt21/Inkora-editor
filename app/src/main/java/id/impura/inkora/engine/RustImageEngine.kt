@@ -342,6 +342,31 @@ class RustImageEngine(
         InkoraNativeBridge.safeMorphMaskRgba(maskDirect, roiW, roiH, deltaPx)
     }
 
+    override suspend fun extractOutlinedTextMask(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer?,
+        roiW: Int,
+        roiH: Int,
+        brightThresh: Int,
+        darkThresh: Int,
+        expandPx: Int,
+        protectFrame: Boolean,
+        outMaskDirect: ByteBuffer
+    ): EngineResult<id.impura.inkora.nativebridge.MaskSelectionResult> = withCancellableToken { token ->
+        InkoraNativeBridge.safeExtractOutlinedTextMask(
+            roiDirect = roiDirect,
+            selectionMaskDirect = selectionMaskDirect,
+            roiW = roiW,
+            roiH = roiH,
+            brightThresh = brightThresh,
+            darkThresh = darkThresh,
+            expandPx = expandPx,
+            protectFrame = protectFrame,
+            outMaskDirect = outMaskDirect,
+            cancelToken = token
+        )
+    }
+
     /**
      * Mengaitkan pembatalan `Job` coroutine Kotlin ke `CancelToken` Rust (`AtomicBool`),
      * lalu melepas token di blok `finally` agar bebas kebocoran memori.

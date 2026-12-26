@@ -349,4 +349,16 @@ interface ImageEngine {
         roiH: Int,
         deltaPx: Int
     ): EngineResult<id.impura.inkora.nativebridge.MaskMorphResult>
+
+    suspend fun extractOutlinedTextMask(
+        roiDirect: ByteBuffer,
+        selectionMaskDirect: ByteBuffer? = null,
+        roiW: Int,
+        roiH: Int,
+        brightThresh: Int = 185,
+        darkThresh: Int = 85,
+        expandPx: Int = 1,
+        protectFrame: Boolean = true,
+        outMaskDirect: ByteBuffer
+    ): EngineResult<id.impura.inkora.nativebridge.MaskSelectionResult>
 }
